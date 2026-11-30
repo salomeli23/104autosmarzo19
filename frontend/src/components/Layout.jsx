@@ -52,8 +52,7 @@ import {
     FileCheck2,
     BellRing,
     ListOrdered,
-    FilePen,
-} from 'lucide-react';
+    FilePen, PanelLeftClose, PanelLeftOpen } from 'lucide-react';
 
 const LOGO_URL = "https://customer-assets-v7afamib.emergentagent.net/job_b82a71c1-21ff-43aa-b9e3-58e664ba5004/artifacts/bi9tgemi_Recurso%203%402x.png";
 
@@ -115,6 +114,14 @@ export const Layout = ({ children }) => {
     const [unreadCount, setUnreadCount] = useState(0);
     const [mobileOpen, setMobileOpen] = useState(false);
     const [pinOpen, setPinOpen] = useState(false);
+    // Menú izquierdo escondido (solo íconos) para ver más contenido; se recuerda en este navegador
+    const [collapsed, setCollapsed] = useState(() => {
+        try { return localStorage.getItem('sidebar_collapsed') === '1'; } catch { return false; }
+    });
+    const toggleSidebar = () => setCollapsed(c => {
+        try { localStorage.setItem('sidebar_collapsed', c ? '0' : '1'); } catch { /* sin almacenamiento */ }
+        return !c;
+    });
 
     useEffect(() => {
         const fetchUnreadCount = async () => {
@@ -145,9 +152,20 @@ export const Layout = ({ children }) => {
         navigate('/login');
     };
 
-    const NavLink = ({ item, mobile = false }) => {
+    const NavLink = ({ item, mobile = false, compact = false }) => {
         const isActive = location.pathname === item.path;
         const Icon = item.icon;
+        if (compact) {
+            // Menú escondido: solo el ícono (o el número del paso), con el nombre al pasar el mouse
+            if (item.header) return <div className="mx-3 my-2 border-t border-border" aria-hidden />;
+            return (
+                <Link to={item.path} title={item.label} aria-label={item.label} data-testid={`nav-${item.path.slice(1)}`}
+                    className={cn("flex items-center justify-center h-10 w-10 mx-auto rounded-lg transition-all",
+                        isActive ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:bg-muted hover:text-foreground")}>
+                    {item.step ? <span className="text-xs font-bold">{item.step}</span> : <Icon className={item.sub ? "w-4 h-4" : "w-5 h-5"} />}
+                </Link>
+            );
+        }
         if (item.step) {
             // Paso del flujo del coordinador: número + línea que lo une con el siguiente
             return (
@@ -201,27 +219,33 @@ export const Layout = ({ children }) => {
     return (
         <div className="min-h-screen bg-background noise-texture">
             {/* Desktop Sidebar */}
-            <aside className="hidden md:flex md:w-64 md:flex-col md:fixed md:inset-y-0 border-r border-border bg-card">
+            <aside className={cn("hidden md:flex md:flex-col md:fixed md:inset-y-0 border-r border-border bg-card transition-[width] duration-200 z-30",
+                collapsed ? "md:w-16" : "md:w-64")} data-testid="sidebar" data-collapsed={collapsed ? '1' : '0'}>
                 <div className="flex flex-col flex-1 min-h-0 pt-5 pb-4">
                     {/* Logo */}
-                    <div className="flex items-center justify-center px-4 mb-6">
+                    <div className={cn("flex items-center justify-center mb-6", collapsed ? "px-2" : "px-4")}>
                         <img 
                             src={LOGO_URL} 
                             alt="Polarizados Manager" 
-                            className="h-16 w-auto object-contain"
+                            className={cn("w-auto object-contain", collapsed ? "h-8" : "h-16")}
                         />
                     </div>
 
                     {/* Navigation */}
-                    <nav className="flex-1 px-3 space-y-1 overflow-y-auto">
-                        {user?.role === 'coordinador' && <p className="px-3 pb-2 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">Flujo del coordinador</p>}
+                    <nav className={cn("flex-1 space-y-1 overflow-y-auto", collapsed ? "px-2" : "px-3")}>
+                        {user?.role === 'coordinador' && !collapsed && <p className="px-3 pb-2 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">Flujo del coordinador</p>}
                         {filteredNavItems.map(item => (
-                            <NavLink key={item.path} item={item} />
+                            <NavLink key={item.path} item={item} compact={collapsed} />
                         ))}
                     </nav>
 
                     {/* User section */}
-                    <div className="px-3 mt-auto">
+                    <div className={cn("mt-auto", collapsed ? "px-2" : "px-3")}>
+                        {collapsed ? (
+                            <div className="w-10 h-10 mx-auto rounded-full bg-primary/20 flex items-center justify-center" title={`${user?.name} · ${ROLE_LABELS[user?.role] || user?.role}`}>
+                                <User className="w-5 h-5 text-primary" />
+                            </div>
+                        ) : (
                         <div className="flex items-center gap-3 p-3 rounded-lg bg-muted/50">
                             <div className="w-10 h-10 rounded-full bg-primary/20 flex items-center justify-center">
                                 <User className="w-5 h-5 text-primary" />
@@ -231,12 +255,13 @@ export const Layout = ({ children }) => {
                                 <p className="text-xs text-muted-foreground">{ROLE_LABELS[user?.role] || user?.role}</p>
                             </div>
                         </div>
+                        )}
                     </div>
                 </div>
             </aside>
 
             {/* Main content */}
-            <div className="md:pl-64">
+            <div className={cn("transition-[padding] duration-200", collapsed ? "md:pl-16" : "md:pl-64")}>
                 {/* Top header */}
                 <header className="sticky top-0 z-40 glass-header pt-[env(safe-area-inset-top)]">
                     <div className="flex items-center justify-between h-16 px-4 md:px-8">
@@ -272,7 +297,11 @@ export const Layout = ({ children }) => {
                             className="h-10 w-auto object-contain md:hidden"
                         />
 
-                        <div className="hidden md:block" />
+                        <Button variant="ghost" size="icon" className="hidden md:inline-flex" onClick={toggleSidebar}
+                            title={collapsed ? 'Mostrar el menú' : 'Esconder el menú'} aria-label={collapsed ? 'Mostrar el menú' : 'Esconder el menú'}
+                            data-testid="sidebar-toggle">
+                            {collapsed ? <PanelLeftOpen className="w-5 h-5" /> : <PanelLeftClose className="w-5 h-5" />}
+                        </Button>
 
                         {/* Actions */}
                         <div className="flex items-center gap-2">
