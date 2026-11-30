@@ -10528,6 +10528,16 @@ async def create_test_consolidation_orders_once():
         logging.getLogger(__name__).warning(f"No se pudieron crear los servicios de prueba de la Consolidación: {e}")
 
 
+@api_router.post("/management/test-data/load")
+async def load_test_consolidation(current_user: dict = Depends(require_roles(RECEIPT_REVIEW_ROLES))):
+    """Carga los 10 servicios de PRUEBA pagados hoy para capacitación (si ya están cargados, no los repite)."""
+    n = await _create_test_consolidation_orders()
+    if not n:
+        return {"message": "Los datos de prueba ya están cargados: quítalos primero para cargarlos de nuevo con la fecha de hoy",
+                "created": 0}
+    return {"message": f"{n} servicio(s) de prueba cargados con pagos de hoy", "created": n}
+
+
 @api_router.post("/management/test-data/remove")
 async def remove_test_consolidation(current_user: dict = Depends(require_roles(RECEIPT_REVIEW_ROLES))):
     """Quita los servicios de PRUEBA de la Consolidación de servicios con sus pagos."""

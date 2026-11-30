@@ -10,7 +10,7 @@ import { PaymentMethodLogo, paymentMethodLabel } from '../components/PaymentMeth
 import { formatCurrency } from '../lib/utils';
 import { toast } from 'sonner';
 import {
-    ClipboardCheck, RefreshCw, Loader2, CheckCircle2, Clock, XCircle, Download, Search, FileText, Undo2, CheckCheck, Trash2,
+    ClipboardCheck, RefreshCw, Loader2, CheckCircle2, Clock, XCircle, Download, Search, FileText, Undo2, CheckCheck, Trash2, GraduationCap,
 } from 'lucide-react';
 
 // Fechas locales (AAAA-MM-DD)
@@ -137,6 +137,19 @@ export const Consolidacion = () => {
             toast.error('No se pudo abrir el comprobante');
         }
     };
+    // Capacitación: carga los 10 servicios de PRUEBA con pagos de hoy
+    const loadTests = async () => {
+        setBusy('load');
+        try {
+            const { data: d } = await managementAPI.loadTestData();
+            if (d.created) { toast.success(d.message); pickPreset(PRESETS[0]); } else toast.message(d.message);
+            await load();
+        } catch (e) {
+            toast.error(e.response?.data?.detail || 'No se pudieron cargar los datos de prueba');
+        } finally {
+            setBusy('');
+        }
+    };
     const removeTests = async () => {
         if (!window.confirm('¿Quitar los 10 servicios de PRUEBA y sus pagos?')) return;
         setBusy('tests');
@@ -171,6 +184,9 @@ export const Consolidacion = () => {
                     <p className="text-muted-foreground">Pagos recibidos por tipo de pago. Confirma cada uno cuando lo veas en la cuenta.</p>
                 </div>
                 <div className="flex gap-2 flex-wrap">
+                    <Button variant="outline" className="border-sky-500/40 text-sky-300" onClick={loadTests} disabled={busy === 'load'} data-testid="cargar-pruebas">
+                        {busy === 'load' ? <Loader2 className="w-4 h-4 mr-2 animate-spin" /> : <GraduationCap className="w-4 h-4 mr-2" />} Cargar datos de prueba para capacitación
+                    </Button>
                     {data?.has_test && (
                         <Button variant="outline" className="border-red-500/40 text-red-400" onClick={removeTests} disabled={busy === 'tests'} data-testid="quitar-pruebas">
                             {busy === 'tests' ? <Loader2 className="w-4 h-4 mr-2 animate-spin" /> : <Trash2 className="w-4 h-4 mr-2" />} Quitar pruebas

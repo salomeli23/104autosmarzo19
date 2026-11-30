@@ -390,6 +390,7 @@ export const cuttingCatalogAPI = {
 export const managementAPI = {
     consolidation: (params) => api.get('/management/consolidation', { params }),
     removeTestData: () => api.post('/management/test-data/remove'),
+    loadTestData: () => api.post('/management/test-data/load'),
 };
 
 // Pagos
