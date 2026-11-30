@@ -6789,6 +6789,105 @@ async def payments_for_review(
     return {"items": items, "counts": counts}
 
 
+def _local_day(iso: Optional[str]) -> Optional[str]:
+    """Fecha local de Colombia (AAAA-MM-DD) de una fecha ISO guardada en UTC."""
+    try:
+        dt = datetime.fromisoformat(str(iso).replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(timezone(timedelta(hours=-5))).strftime("%Y-%m-%d")
+    except Exception:
+        return None
+
+
+def _is_ppf_service(s: dict) -> bool:
+    return "ppf" in f"{s.get('service') or ''} {s.get('description') or ''}".lower()
+
+
+@api_router.get("/management/consolidation")
+async def services_consolidation(
+    date_from: Optional[str] = None,
+    date_to: Optional[str] = None,
+    current_user: dict = Depends(require_roles(RECEIPT_REVIEW_ROLES)),
+):
+    """Consolidación de servicios (Gerencia): los pagos del periodo agrupados por orden y por método de pago,
+    con el valor del servicio, IVA, PPF / polarizado y si Gerencia ya confirmó cada pago."""
+    today = get_colombia_time().strftime("%Y-%m-%d")
+    date_from, date_to = date_from or today, date_to or date_from or today
+    start, end = range_bounds(date_from, date_to)
+    pays = await db.payments.find({"created_at": {"$gte": start, "$lt": end}},
+                                  {"_id": 0}).sort("created_at", 1).to_list(5000)
+    order_ids = list({p["order_id"] for p in pays if p.get("order_id")})
+    orders = {o["id"]: o async for o in db.orders.find(
+        {"id": {"$in": order_ids}},
+        {"_id": 0, "id": 1, "order_code": 1, "plate": 1, "brand": 1, "model": 1, "client_name": 1, "final_value": 1,
+         "negotiated_value": 1, "tax_base": 1, "iva_amount": 1, "requires_invoice": 1, "services": 1, "amount_paid": 1,
+         "status": 1, "is_postventa": 1, "created_by_name": 1, "retention_applied": 1, "retention_snapshot": 1, "is_test": 1})}
+
+    def blank():
+        return {"amount": 0.0, "count": 0, "confirmado": 0.0, "pendiente": 0.0, "rechazado": 0.0}
+    methods: Dict[str, dict] = {}
+    days: Dict[str, Dict[str, float]] = {}
+    rows: Dict[str, dict] = {}
+    for p in pays:
+        amt = round(float(p.get("amount") or 0), 2)
+        st = p.get("review_status") or "pendiente"
+        m = p.get("method") or "otro"
+        day = _local_day(p.get("created_at")) or date_from
+        mm = methods.setdefault(m, blank())
+        mm["amount"] += amt; mm["count"] += 1; mm[st] = mm.get(st, 0) + amt
+        days.setdefault(day, {})
+        days[day][m] = days[day].get(m, 0) + amt
+        o = orders.get(p.get("order_id")) or {}
+        key = p.get("order_id") or p["id"]
+        if key not in rows:
+            services = o.get("services") or []
+            ppf = sum(float(s.get("price") or 0) for s in services if _is_ppf_service(s))
+            others = sum(float(s.get("price") or 0) for s in services if not _is_ppf_service(s))
+            total = float(o.get("final_value") or o.get("negotiated_value") or 0)
+            iva = o.get("iva_amount")
+            if iva is None:
+                iva = _retention_base(o)["iva"] if o else 0
+            rows[key] = {
+                "order_id": p.get("order_id"), "order_code": o.get("order_code") or p.get("order_code"),
+                "day": day, "plate": o.get("plate") or p.get("plate"), "brand": o.get("brand"), "model": o.get("model"),
+                "client_name": o.get("client_name") or p.get("client_name"), "advisor": o.get("created_by_name"),
+                "order_total": round(total, 2), "iva": round(float(iva or 0), 2), "ppf": round(ppf, 2),
+                "polarizado": round(others, 2), "requires_invoice": bool(o.get("requires_invoice")),
+                "balance": _order_balance(o)["balance"] if o else 0, "status": o.get("status"),
+                "is_postventa": bool(o.get("is_postventa")), "is_test": bool(o.get("is_test") or p.get("is_test")),
+                "by_method": {}, "paid": 0.0, "payments": [],
+            }
+        r = rows[key]
+        r["by_method"][m] = round(r["by_method"].get(m, 0) + amt, 2)
+        r["paid"] = round(r["paid"] + amt, 2)
+        r["payments"].append({k: p.get(k) for k in ("id", "method", "amount", "reference", "notes", "created_at",
+                                                     "created_by_name", "has_receipt", "review_note", "reviewed_by_name")}
+                             | {"review_status": st})
+    out_rows = sorted(rows.values(), key=lambda r: (r["day"], r["payments"][0]["created_at"] or ""))
+    for i, r in enumerate(out_rows, 1):
+        r["n"] = i
+        sts = {x["review_status"] for x in r["payments"]}
+        r["review"] = "rechazado" if "rechazado" in sts else ("confirmado" if sts == {"confirmado"} else "pendiente")
+    for mm in methods.values():
+        for k in ("amount", "confirmado", "pendiente", "rechazado"):
+            mm[k] = round(mm[k], 2)
+    totals = {
+        "paid": round(sum(m["amount"] for m in methods.values()), 2),
+        "confirmado": round(sum(m["confirmado"] for m in methods.values()), 2),
+        "pendiente": round(sum(m["pendiente"] for m in methods.values()), 2),
+        "rechazado": round(sum(m["rechazado"] for m in methods.values()), 2),
+        "payments": len(pays), "orders": len(out_rows),
+        "iva": round(sum(r["iva"] for r in out_rows), 2), "ppf": round(sum(r["ppf"] for r in out_rows), 2),
+        "polarizado": round(sum(r["polarizado"] for r in out_rows), 2),
+        "order_total": round(sum(r["order_total"] for r in out_rows), 2),
+    }
+    return {"date_from": date_from, "date_to": date_to, "rows": out_rows, "methods": methods,
+            "days": [{"day": d, "by_method": {k: round(v, 2) for k, v in bm.items()}, "total": round(sum(bm.values()), 2)}
+                     for d, bm in sorted(days.items())],
+            "totals": totals, "has_test": any(r["is_test"] for r in out_rows)}
+
+
 class PaymentReview(BaseModel):
     action: str  # confirmar | rechazar | reabrir
     note: Optional[str] = None
@@ -10312,6 +10411,99 @@ async def create_test_yonathan_orders_once():
     except Exception as e:
         await db.migrations.delete_one({"_id": TEST_YONATHAN_SEED})
         logging.getLogger(__name__).warning(f"No se pudieron crear los servicios de prueba de Yonathan Romel: {e}")
+
+
+# Pedido del administrador (30-nov-2026): 10 servicios de PRUEBA ya pagados para ver la Consolidación de servicios.
+TEST_CONSOLIDATION_SEED = "test_consolidacion_servicios_2026_11_30"
+# (placa, marca, modelo, [(servicio, descripción, precio)], [(método, valor, referencia, revisión)], requiere factura)
+TEST_CONSOLIDATION_ORDERS = [
+    ("PRC001", "Seat", "Ibiza", [("polarizado", "Polarizado Nanooptik", 1500000)], [("efectivo", 1500000, "31714", "confirmado")], False),
+    ("PRC002", "Cupra", "Formentor", [("polarizado", "Polarizado Huperoptik", 950000)], [("tarjeta_credito", 950000, "31679", "pendiente")], True),
+    ("PRC003", "BMW", "340i", [("ppf", "PPF Full Front", 500000)], [("tarjeta_credito", 500000, "31711", "pendiente")], True),
+    ("PRC004", "Mazda", "CX-90", [("polarizado", "Polarizado Ultraoptik", 1800000), ("ppf", "PPF Capó", 1100000)],
+     [("tarjeta_credito", 2900000, "31704", "confirmado")], True),
+    ("PRC005", "BMW", "X3", [("polarizado", "Polarizado Black Ceramic", 300000)], [("bancolombia", 300000, "31684", "confirmado")], False),
+    ("PRC006", "Kia", "Niro", [("polarizado", "Polarizado Nanooptik", 1500000)], [("tarjeta_credito", 1500000, "31709", "pendiente")], True),
+    ("PRC007", "Toyota", "Corolla", [("polarizado", "Polarizado Huperoptik", 1700000)], [("bancolombia", 1700000, "31671", "pendiente")], False),
+    ("PRC008", "Deepal", "S05", [("polarizado", "Polarizado Ultraoptik", 1600000)],
+     [("bancolombia", 1000000, "31718", "confirmado"), ("efectivo", 600000, "31719", "pendiente")], False),
+    ("PRC009", "Toyota", "Corolla Cross", [("ppf", "PPF Full Body", 2000000)], [("bancolombia", 2000000, "31702", "pendiente")], False),
+    ("PRC010", "Renault", "Logan", [("polarizado", "Polarizado Black Ceramic", 520000)], [("nequi", 520000, "31705", "pendiente")], False),
+]
+
+
+async def _create_test_consolidation_orders() -> int:
+    """10 servicios de PRUEBA entregados y pagados (Efectivo, Bancolombia, Tarjeta crédito, Nequi), unos ya confirmados
+    por Gerencia y otros por confirmar. Se quitan con "Quitar pruebas" en Consolidación de servicios."""
+    start = datetime.now(timezone.utc) - timedelta(hours=3)
+    today = get_colombia_time().strftime("%Y-%m-%d")
+    created = 0
+    for i, (plate, brand, model, svcs, pays, invoice) in enumerate(TEST_CONSOLIDATION_ORDERS):
+        if await db.orders.find_one({"plate": plate, "test_seed": TEST_CONSOLIDATION_SEED}, {"_id": 1}):
+            continue
+        when = (start + timedelta(minutes=17 * i)).isoformat()
+        total = float(sum(price for _, _, price in svcs))
+        tax_base = _round_peso(total / (1 + IVA_RATE)) if invoice else total
+        code = generate_order_code()
+        oid = str(uuid.uuid4())
+        await db.orders.insert_one({
+            "id": oid, "order_code": code, "qr_code": generate_qr_code(code),
+            "client_name": f"PRUEBA Consolidación {i + 1}", "client_phone": "3000000000", "client_email": None, "client_cedula": None,
+            "plate": plate, "brand": brand, "model": model, "year": None, "color": None, "vehicle_type": "auto",
+            "date": today, "time_slot": "franja_1", "scheduled_time": f"{8 + i % 8:02d}:00", "is_priority": False,
+            "services": [{"service": sid, "description": desc, "price": price, "parts": [], "extras": []} for sid, desc, price in svcs],
+            "negotiated_value": total, "final_value": total, "requires_invoice": invoice, "retention_applied": True if invoice else None,
+            "tax_base": tax_base, "iva_amount": round(total - tax_base, 2), "payment_method": pays[0][0],
+            "amount_paid": total, "paid_at": when, "status": OrderStatus.ENTREGADO.value, "delivered_at": when,
+            "notes": "SERVICIO DE PRUEBA para ver la Consolidación de servicios. Se quita con 'Quitar pruebas' en esa pantalla.",
+            "ingreso_at": when, "checkin_by_name": "Prueba", "risk_agreement_accepted": True, "inspection_photos": [],
+            "is_postventa": False, "is_test": True, "test_seed": TEST_CONSOLIDATION_SEED,
+            "created_by": "sistema", "created_by_name": "Sistema (prueba)", "created_by_role": "sistema",
+            "created_at": when, "updated_at": when,
+        })
+        for j, (method, amount, ref, review) in enumerate(pays):
+            paid_at = (start + timedelta(minutes=17 * i + 5 * j)).isoformat()
+            await db.payments.insert_one({
+                "id": str(uuid.uuid4()), "order_id": oid, "order_code": code, "plate": plate,
+                "client_name": f"PRUEBA Consolidación {i + 1}", "client_cedula": None, "amount": float(amount), "method": method,
+                "reference": ref, "notes": "Pago de prueba", "created_at": paid_at, "created_by": "sistema",
+                "created_by_name": "Sistema (prueba)", "has_receipt": False, "receipt_type": None, "receipt_name": None,
+                "review_status": review, "is_test": True, "test_seed": TEST_CONSOLIDATION_SEED,
+                **({"reviewed_at": paid_at, "reviewed_by_name": "Sistema (prueba)"} if review == "confirmado" else {}),
+            })
+        created += 1
+    return created
+
+
+@app.on_event("startup")
+async def create_test_consolidation_orders_once():
+    """Una sola vez: 10 servicios de PRUEBA pagados para la Consolidación de servicios (Gerencia)."""
+    from pymongo.errors import DuplicateKeyError
+    try:
+        await db.migrations.insert_one({"_id": TEST_CONSOLIDATION_SEED, "started_at": datetime.now(timezone.utc).isoformat()})
+    except DuplicateKeyError:
+        return
+    try:
+        n = await _create_test_consolidation_orders()
+        await db.migrations.update_one({"_id": TEST_CONSOLIDATION_SEED}, {"$set": {
+            "finished_at": datetime.now(timezone.utc).isoformat(), "message": f"{n} servicio(s) de prueba pagados"}})
+        logging.getLogger(__name__).info(f"[consolidacion] {n} servicio(s) de prueba pagados para la Consolidación de servicios")
+    except Exception as e:
+        await db.migrations.delete_one({"_id": TEST_CONSOLIDATION_SEED})
+        logging.getLogger(__name__).warning(f"No se pudieron crear los servicios de prueba de la Consolidación: {e}")
+
+
+@api_router.post("/management/test-data/remove")
+async def remove_test_consolidation(current_user: dict = Depends(require_roles(RECEIPT_REVIEW_ROLES))):
+    """Quita los servicios de PRUEBA de la Consolidación de servicios con sus pagos."""
+    ids = [o["id"] async for o in db.orders.find({"test_seed": TEST_CONSOLIDATION_SEED}, {"_id": 0, "id": 1})]
+    pays = await db.payments.delete_many({"test_seed": TEST_CONSOLIDATION_SEED})
+    if ids:
+        await db.orders.delete_many({"id": {"$in": ids}})
+        await db.order_history.delete_many({"order_id": {"$in": ids}})
+        await db.alerts.delete_many({"order_id": {"$in": ids}})
+    return {"message": f"{len(ids)} servicio(s) y {pays.deleted_count} pago(s) de prueba quitados" if ids else "No hay servicios de prueba",
+            "removed": len(ids)}
 
 
 # Pedido del administrador (18-nov-2026): borrar los técnicos de prueba Juan Técnico, Pedro Técnico y tecnico1…tecnico6.

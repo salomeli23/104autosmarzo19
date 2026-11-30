@@ -58,6 +58,7 @@ import {
 const LOGO_URL = "https://customer-assets-v7afamib.emergentagent.net/job_b82a71c1-21ff-43aa-b9e3-58e664ba5004/artifacts/bi9tgemi_Recurso%203%402x.png";
 
 const navItems = [
+    { path: '/consolidacion', label: 'Consolidación de servicios', short: 'Consolidación', icon: ClipboardCheck, roles: ['gerencia', 'admin'] },
     { path: '/dashboard', label: 'Dashboard', icon: LayoutDashboard, roles: ['admin', 'coordinador', 'tecnico', 'facturacion', 'corte', 'accesorios', 'calidad', 'seguridad', 'liquidaciones'] },
     { path: '/settings', label: 'Configuración', icon: Settings, roles: ['admin'] },
     { path: '/appointments', label: 'Agendamiento', icon: Calendar, roles: ['admin', 'asesor'] },

@@ -34,6 +34,7 @@ import { AprobacionCortes } from './pages/AprobacionCortes';
 import { Priorizar } from './pages/Priorizar';
 import { Reportes } from './pages/Reportes';
 import { Comprobantes } from './pages/Comprobantes';
+import { Consolidacion } from './pages/Consolidacion';
 import { AlertasRollos } from './pages/AlertasRollos';
 import { homeFor } from './lib/utils';
 import './App.css';
@@ -238,6 +239,14 @@ function AppRoutes() {
                 element={
                     <ProtectedRoute allowedRoles={['admin', 'corte', 'coordinador']}>
                         <AlertasRollos />
+                    </ProtectedRoute>
+                } 
+            />
+            <Route 
+                path="/consolidacion" 
+                element={
+                    <ProtectedRoute allowedRoles={['admin', 'gerencia']}>
+                        <Consolidacion />
                     </ProtectedRoute>
                 } 
             />

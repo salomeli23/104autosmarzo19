@@ -386,6 +386,12 @@ export const cuttingCatalogAPI = {
     seedRolls: () => api.post('/seed/cutting-catalog'),
 };
 
+// Gerencia
+export const managementAPI = {
+    consolidation: (params) => api.get('/management/consolidation', { params }),
+    removeTestData: () => api.post('/management/test-data/remove'),
+};
+
 // Pagos
 export const paymentsAPI = {
     register: (data) => api.post('/payments', data),
