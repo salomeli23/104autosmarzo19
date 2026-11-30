@@ -166,6 +166,7 @@ export const Billing = () => {
                                     <SelectItem value="transferencia">Transferencia Bancaria</SelectItem>
                                     <SelectItem value="nequi">Nequi</SelectItem>
                                     <SelectItem value="daviplata">Daviplata</SelectItem>
+                                    <SelectItem value="davivienda">Davivienda</SelectItem>
                                 </SelectContent>
                             </Select>
                         </div>

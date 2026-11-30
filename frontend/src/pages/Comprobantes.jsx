@@ -8,6 +8,7 @@ import { Textarea } from '../components/ui/textarea';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from '../components/ui/dialog';
 import { PlateBadge } from '../components/PlateBadge';
 import { PaymentMethodLogo, PAYMENT_METHODS, paymentMethodLabel } from '../components/PaymentMethodPicker';
+import { ConfirmPinDialog } from '../components/ConfirmPinDialog';
 import { formatCurrency } from '../lib/utils';
 import { toast } from 'sonner';
 import { FileCheck2, Loader2, Search, Paperclip, CheckCircle2, XCircle, RotateCcw, FileText, Clock } from 'lucide-react';
@@ -71,10 +72,12 @@ export const Comprobantes = () => {
         setViewer(null);
     };
 
-    const act = async (p, action, reason) => {
+    const [pinFor, setPinFor] = useState(null);
+    const act = async (p, action, reason, pin) => {
+        if (action === 'confirmar' && !pin) { setPinFor(p); return; }
         setBusy(true);
         try {
-            await paymentsAPI.review(p.id, { action, note: reason || null });
+            await paymentsAPI.review(p.id, { action, note: reason || null, pin: pin || null });
             toast.success(action === 'confirmar' ? `Comprobante de ${p.plate} confirmado`
                 : action === 'rechazar' ? `Comprobante de ${p.plate} rechazado · se avisó a ${p.created_by_name || 'quien lo registró'}`
                     : 'Pago devuelto a "Por revisar"');
@@ -84,9 +87,14 @@ export const Comprobantes = () => {
             load();
         } catch (e) {
             toast.error(e.response?.data?.detail || 'No se pudo guardar la revisión');
+            if (pin) throw e;
         } finally {
             setBusy(false);
         }
+    };
+    const confirmWithPin = async (pin) => {
+        await act(pinFor, 'confirmar', null, pin);
+        setPinFor(null);
     };
 
     const counts = data?.counts || {};
@@ -205,6 +213,8 @@ export const Comprobantes = () => {
             )}
 
             {/* Ver el comprobante y decidir desde ahí */}
+            <ConfirmPinDialog open={pinFor ? `${pinFor.plate} · ${paymentMethodLabel(pinFor.method)} · ${formatCurrency(pinFor.amount)}` : null}
+                onSubmit={confirmWithPin} onClose={() => setPinFor(null)} />
             <Dialog open={!!viewer} onOpenChange={(v) => !v && closeViewer()}>
                 <DialogContent className="max-w-3xl max-h-[94vh] overflow-y-auto" data-testid="receipt-viewer">
                     {viewer && (

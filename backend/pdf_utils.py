@@ -322,7 +322,7 @@ INVOICE_COMPANY = {
 }
 
 PAYMENT_METHOD_LABELS = {
-    "efectivo": "Efectivo", "breb": "Bre-B", "nequi": "Nequi", "daviplata": "Daviplata",
+    "efectivo": "Efectivo", "breb": "Bre-B", "nequi": "Nequi", "daviplata": "Daviplata", "davivienda": "Davivienda",
     "bancolombia": "Bancolombia", "tarjeta_debito": "Tarjeta débito", "tarjeta_credito": "Tarjeta crédito",
     "transferencia": "Transferencia", "tarjeta": "Tarjeta", "otro": "Otro",
 }

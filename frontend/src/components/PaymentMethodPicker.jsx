@@ -14,6 +14,14 @@ const LOGOS = {
     breb: <Tile bg="#0b2a5b" fg="#facc15"><span className="tracking-tight">Bre‑B</span></Tile>,
     nequi: <Tile bg="#200020" fg="#ff2d9b"><span className="text-[17px] font-black">N</span></Tile>,
     daviplata: <Tile bg="#e30613"><span className="text-[17px] font-black">D</span></Tile>,
+    davivienda: (
+        <Tile bg="#ed1c27">
+            <svg viewBox="0 0 24 24" className="w-6 h-6" aria-hidden="true">
+                <path d="M12 4 3 11h2.5v8h13v-8H21L12 4z" fill="#fff" />
+                <path d="M9.5 19v-5h5v5" fill="#ed1c27" />
+            </svg>
+        </Tile>
+    ),
     bancolombia: (
         <Tile bg="#fdda24" fg="#111">
             <svg viewBox="0 0 24 24" className="w-6 h-6" aria-hidden="true">
@@ -36,6 +44,7 @@ export const PAYMENT_METHODS = [
     { v: 'breb', l: 'Bre-B' },
     { v: 'nequi', l: 'Nequi' },
     { v: 'daviplata', l: 'Daviplata' },
+    { v: 'davivienda', l: 'Davivienda' },
     { v: 'bancolombia', l: 'Bancolombia' },
     { v: 'tarjeta_debito', l: 'Tarjeta débito' },
     { v: 'tarjeta_credito', l: 'Tarjeta crédito' },

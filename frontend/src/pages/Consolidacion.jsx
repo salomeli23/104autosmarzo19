@@ -5,6 +5,7 @@ import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from '../components/ui/dialog';
 import { PlateBadge } from '../components/PlateBadge';
+import { ConfirmPinDialog } from '../components/ConfirmPinDialog';
 import { PaymentMethodLogo, paymentMethodLabel } from '../components/PaymentMethodPicker';
 import { formatCurrency } from '../lib/utils';
 import { toast } from 'sonner';
@@ -28,7 +29,7 @@ const shortDay = (s) => new Date(`${s}T12:00:00`).toLocaleDateString('es-CO', { 
 
 // Color de cada método (barras y celdas)
 const METHOD_COLORS = {
-    efectivo: '#22c55e', bancolombia: '#facc15', breb: '#a855f7', nequi: '#ec4899', daviplata: '#ef4444',
+    efectivo: '#22c55e', bancolombia: '#facc15', breb: '#a855f7', nequi: '#ec4899', daviplata: '#ef4444', davivienda: '#b91c1c',
     tarjeta_credito: '#3b82f6', tarjeta_debito: '#06b6d4', tarjeta: '#0ea5e9', transferencia: '#f97316', otro: '#94a3b8',
 };
 const colorOf = (m) => METHOD_COLORS[m] || METHOD_COLORS.otro;
@@ -60,6 +61,7 @@ export const Consolidacion = () => {
     const [busy, setBusy] = useState('');
     const [rejecting, setRejecting] = useState(null);
     const [note, setNote] = useState('');
+    const [pinAsk, setPinAsk] = useState(null); // { text, payments }
 
     const load = useCallback(async () => {
         setLoading(true);
@@ -90,6 +92,10 @@ export const Consolidacion = () => {
     const maxDay = Math.max(1, ...(data?.days || []).map(d => d.total));
 
     const review = async (p, action, reason) => {
+        if (action === 'confirmar') {
+            setPinAsk({ text: `${p.plate || detail?.plate || ''} · ${paymentMethodLabel(p.method)} · ${formatCurrency(p.amount)}`, payments: [p] });
+            return;
+        }
         setBusy(p.id);
         try {
             await paymentsAPI.review(p.id, { action, note: reason || null });
@@ -102,18 +108,25 @@ export const Consolidacion = () => {
             setBusy('');
         }
     };
-    const confirmAll = async (r) => {
+    const confirmAll = (r) => {
         const pending = r.payments.filter(p => p.review_status === 'pendiente');
-        setBusy(r.order_id);
+        setPinAsk({ text: `${pending.length} pago(s) de ${r.plate} · ${formatCurrency(pending.reduce((s, p) => s + p.amount, 0))}`, payments: pending });
+    };
+    // Confirma con el PIN los pagos pedidos (si el PIN está mal, el diálogo sigue abierto)
+    const confirmWithPin = async (pin) => {
+        let done = 0;
         try {
-            for (const p of pending) await paymentsAPI.review(p.id, { action: 'confirmar' });
-            toast.success(`${pending.length} pago(s) de ${r.plate} confirmados`);
+            for (const p of pinAsk.payments) {
+                await paymentsAPI.review(p.id, { action: 'confirmar', pin });
+                done += 1;
+            }
+            toast.success(done === 1 ? 'Pago confirmado' : `${done} pagos confirmados`);
+            setPinAsk(null);
             await load();
         } catch (e) {
-            toast.error(e.response?.data?.detail || 'No se pudieron confirmar');
-            load();
-        } finally {
-            setBusy('');
+            toast.error(e.response?.data?.detail || 'No se pudo confirmar');
+            if (done) load();
+            throw e;
         }
     };
     const openReceipt = async (p) => {
@@ -335,6 +348,8 @@ export const Consolidacion = () => {
                     </p>
                 </>
             )}
+
+            <ConfirmPinDialog open={pinAsk?.text} onSubmit={confirmWithPin} onClose={() => setPinAsk(null)} />
 
             {/* Detalle de un servicio: sus pagos y la confirmación */}
             <Dialog open={!!detail} onOpenChange={(v) => { if (!v) { setDetail(null); setRejecting(null); setNote(''); } }}>

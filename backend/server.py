@@ -6531,7 +6531,7 @@ class PaymentRegister(BaseModel):
 
 
 # Métodos de abono/pago ('tarjeta' y 'otro' quedan para pagos anteriores)
-PAYMENT_METHODS = ["efectivo", "breb", "nequi", "daviplata", "bancolombia", "tarjeta_debito", "tarjeta_credito",
+PAYMENT_METHODS = ["efectivo", "breb", "nequi", "daviplata", "davivienda", "bancolombia", "tarjeta_debito", "tarjeta_credito",
                    "transferencia", "tarjeta", "otro"]
 RECEIPT_MAX_BYTES = 8 * 1024 * 1024
 
@@ -6891,6 +6891,40 @@ async def services_consolidation(
 class PaymentReview(BaseModel):
     action: str  # confirmar | rechazar | reabrir
     note: Optional[str] = None
+    pin: Optional[str] = None  # PIN para confirmar el pago
+
+
+# PIN con el que Gerencia confirma los pagos (por defecto 0000; se puede cambiar en Configuración y se guarda cifrado)
+PAYMENT_CONFIRM_PIN_KEY = "payment_confirm_pin"
+PAYMENT_CONFIRM_PIN_DEFAULT = "0000"
+_confirm_pin_fails: Dict[str, List[datetime]] = {}
+
+
+async def _check_payment_confirm_pin(pin: Optional[str], user_id: str):
+    now = datetime.now(timezone.utc)
+    recent = [t for t in _confirm_pin_fails.get(user_id, []) if t > now - timedelta(minutes=PIN_LOCK_MINUTES)]
+    _confirm_pin_fails[user_id] = recent
+    if len(recent) >= PIN_MAX_FAILS:
+        raise HTTPException(status_code=429, detail=f"Demasiados PIN errados. Intenta de nuevo en {PIN_LOCK_MINUTES} minutos")
+    pin = (pin or "").strip()
+    doc = await db.settings.find_one({"key": PAYMENT_CONFIRM_PIN_KEY}, {"_id": 0, "value_hash": 1})
+    ok = bool(pin) and (verify_password(pin, doc["value_hash"]) if (doc or {}).get("value_hash") else pin == PAYMENT_CONFIRM_PIN_DEFAULT)
+    if not ok:
+        _confirm_pin_fails[user_id].append(now)
+        raise HTTPException(status_code=400, detail="PIN incorrecto para confirmar el pago" if pin else "Escribe el PIN para confirmar el pago")
+    _confirm_pin_fails.pop(user_id, None)
+
+
+@api_router.put("/settings/payment-confirm-pin")
+async def update_payment_confirm_pin(data: BookingPinUpdate, current_user: dict = Depends(require_roles([UserRole.ADMIN, UserRole.GERENCIA]))):
+    """Cambia el PIN para confirmar pagos (4 a 10 dígitos). Se guarda cifrado."""
+    pin = (data.pin or "").strip()
+    if not pin.isdigit() or not 4 <= len(pin) <= 10:
+        raise HTTPException(status_code=400, detail="El PIN debe ser numérico de 4 a 10 dígitos")
+    await db.settings.update_one({"key": PAYMENT_CONFIRM_PIN_KEY}, {"$set": {
+        "key": PAYMENT_CONFIRM_PIN_KEY, "value_hash": hash_password(pin), "updated_at": datetime.now(timezone.utc).isoformat(),
+        "updated_by": current_user["id"], "updated_by_name": current_user.get("name")}}, upsert=True)
+    return {"message": "PIN para confirmar pagos actualizado"}
 
 
 @api_router.put("/payments/{payment_id}/review")
@@ -6902,6 +6936,7 @@ async def review_payment_receipt(payment_id: str, data: PaymentReview, current_u
     note = (data.note or "").strip() or None
     now = datetime.now(timezone.utc).isoformat()
     if data.action == "confirmar":
+        await _check_payment_confirm_pin(data.pin, current_user["id"])
         update = {"review_status": "confirmado"}
     elif data.action == "rechazar":
         if not note:

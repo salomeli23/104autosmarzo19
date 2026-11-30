@@ -8,7 +8,7 @@ import { toast } from 'sonner';
 import { Bot, RefreshCw, CalendarPlus, X, ExternalLink, AlertTriangle, Loader2, CheckCircle2, Headset } from 'lucide-react';
 
 const PAY_LABELS = {
-    efectivo: 'Efectivo', breb: 'Bre-B', nequi: 'Nequi', daviplata: 'Daviplata', bancolombia: 'Bancolombia',
+    efectivo: 'Efectivo', breb: 'Bre-B', nequi: 'Nequi', daviplata: 'Daviplata', davivienda: 'Davivienda', bancolombia: 'Bancolombia',
     tarjeta_debito: 'Tarjeta débito', tarjeta_credito: 'Tarjeta crédito', transferencia: 'Transferencia', tarjeta: 'Tarjeta',
 };
 export const payLabel = (code) => PAY_LABELS[code] || code;

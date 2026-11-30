@@ -160,7 +160,7 @@ async def customer_texts(contact_uuid: str, max_pages: int = 2) -> List[str]:
 
 # ----------------------------- Datos del cliente escritos en el chat -----------------------------
 _PAYMENTS = [("transferencia", "transferencia"), ("transfer", "transferencia"), ("bre-b", "breb"), ("breb", "breb"),
-             ("nequi", "nequi"), ("daviplata", "daviplata"), ("bancolombia", "bancolombia"), ("efectivo", "efectivo"),
+             ("nequi", "nequi"), ("daviplata", "daviplata"), ("davivienda", "davivienda"), ("bancolombia", "bancolombia"), ("efectivo", "efectivo"),
              ("tarjeta de credito", "tarjeta_credito"), ("credito", "tarjeta_credito"), ("tarjeta debito", "tarjeta_debito"),
              ("tarjeta de debito", "tarjeta_debito"), ("debito", "tarjeta_debito"), ("tarjeta", "tarjeta"), ("datafono", "tarjeta")]
 _LABEL = re.compile(r"^\s*(nombre|cliente|placa|celular|telefono|tel|whatsapp|correo|email|e-mail|servicio|producto|valor|precio|total|"
