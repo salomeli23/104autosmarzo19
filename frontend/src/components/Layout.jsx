@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { InstallAppGate } from './InstallAppGate';
 import { ChangePinDialog } from './ChangePinDialog';
 import { ForcePasswordChange } from './ForcePasswordChange';
+import { ChangePasswordDialog } from './ChangePasswordDialog';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { useTheme } from '../context/ThemeContext';
@@ -52,7 +53,7 @@ import {
     FileCheck2,
     BellRing,
     ListOrdered,
-    FilePen, PanelLeftClose, PanelLeftOpen } from 'lucide-react';
+    FilePen, PanelLeftClose, PanelLeftOpen, LockKeyhole, ChevronUp } from 'lucide-react';
 
 const LOGO_URL = "https://customer-assets-v7afamib.emergentagent.net/job_b82a71c1-21ff-43aa-b9e3-58e664ba5004/artifacts/bi9tgemi_Recurso%203%402x.png";
 
@@ -116,6 +117,7 @@ export const Layout = ({ children }) => {
     const [unreadCount, setUnreadCount] = useState(0);
     const [mobileOpen, setMobileOpen] = useState(false);
     const [pinOpen, setPinOpen] = useState(false);
+    const [pwOpen, setPwOpen] = useState(false);
     // Menú izquierdo escondido (solo íconos) para ver más contenido; se recuerda en este navegador
     const [collapsed, setCollapsed] = useState(() => {
         try { return localStorage.getItem('sidebar_collapsed') === '1'; } catch { return false; }
@@ -153,6 +155,63 @@ export const Layout = ({ children }) => {
         logout();
         navigate('/login');
     };
+
+    // Opciones de la cuenta: PIN, contraseña y salir (en la barra de arriba y al tocar el nombre en el menú)
+    const showPin = user?.has_pin || ['tecnico', 'coordinador', 'asesor'].includes(user?.role);
+    const AccountItems = () => (
+        <>
+            <div className="px-2 py-1.5">
+                <p className="text-sm font-medium">{user?.name}</p>
+                <p className="text-xs text-muted-foreground">{user?.username ? `Usuario: ${user.username}` : user?.email}</p>
+            </div>
+            <DropdownMenuSeparator />
+            {showPin && (
+                <DropdownMenuItem onClick={() => setPinOpen(true)} data-testid="change-pin-btn">
+                    <KeyRound className="w-4 h-4 mr-2" />
+                    {user?.has_pin || user?.role === 'tecnico' ? 'Cambiar mi PIN' : 'Crear mi PIN'}
+                </DropdownMenuItem>
+            )}
+            {user?.role !== 'tecnico' && (
+                <DropdownMenuItem onClick={() => setPwOpen(true)} data-testid="change-password-btn">
+                    <LockKeyhole className="w-4 h-4 mr-2" />
+                    Cambiar contraseña
+                </DropdownMenuItem>
+            )}
+            <DropdownMenuSeparator />
+            <DropdownMenuItem onClick={handleLogout} className="text-red-400 focus:text-red-400" data-testid="logout-btn">
+                <LogOut className="w-4 h-4 mr-2" />
+                Cerrar sesión
+            </DropdownMenuItem>
+        </>
+    );
+    // Tarjeta del usuario abajo en el menú: al tocarla abre las opciones de la cuenta
+    const UserCard = ({ compact = false, onPick }) => (
+        <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+                {compact ? (
+                    <button type="button" className="w-10 h-10 mx-auto rounded-full bg-primary/20 flex items-center justify-center hover:ring-2 hover:ring-primary/50"
+                        title={`${user?.name} · ${ROLE_LABELS[user?.role] || user?.role}`} aria-label="Opciones de la cuenta" data-testid="sidebar-user-btn">
+                        <User className="w-5 h-5 text-primary" />
+                    </button>
+                ) : (
+                    <button type="button" className="w-full flex items-center gap-3 p-3 rounded-lg bg-muted/50 hover:bg-muted text-left transition-colors"
+                        aria-label="Opciones de la cuenta" data-testid="sidebar-user-btn">
+                        <div className="w-10 h-10 shrink-0 rounded-full bg-primary/20 flex items-center justify-center">
+                            <User className="w-5 h-5 text-primary" />
+                        </div>
+                        <div className="flex-1 min-w-0">
+                            <p className="text-sm font-medium truncate">{user?.name}</p>
+                            <p className="text-xs text-muted-foreground">{ROLE_LABELS[user?.role] || user?.role}</p>
+                        </div>
+                        <ChevronUp className="w-4 h-4 text-muted-foreground shrink-0" />
+                    </button>
+                )}
+            </DropdownMenuTrigger>
+            <DropdownMenuContent side="top" align="start" className="w-60" onClick={onPick}>
+                {AccountItems()}
+            </DropdownMenuContent>
+        </DropdownMenu>
+    );
 
     const NavLink = ({ item, mobile = false, compact = false }) => {
         const isActive = location.pathname === item.path;
@@ -242,22 +301,8 @@ export const Layout = ({ children }) => {
                     </nav>
 
                     {/* User section */}
-                    <div className={cn("mt-auto", collapsed ? "px-2" : "px-3")}>
-                        {collapsed ? (
-                            <div className="w-10 h-10 mx-auto rounded-full bg-primary/20 flex items-center justify-center" title={`${user?.name} · ${ROLE_LABELS[user?.role] || user?.role}`}>
-                                <User className="w-5 h-5 text-primary" />
-                            </div>
-                        ) : (
-                        <div className="flex items-center gap-3 p-3 rounded-lg bg-muted/50">
-                            <div className="w-10 h-10 rounded-full bg-primary/20 flex items-center justify-center">
-                                <User className="w-5 h-5 text-primary" />
-                            </div>
-                            <div className="flex-1 min-w-0">
-                                <p className="text-sm font-medium truncate">{user?.name}</p>
-                                <p className="text-xs text-muted-foreground">{ROLE_LABELS[user?.role] || user?.role}</p>
-                            </div>
-                        </div>
-                        )}
+                    <div className={cn("mt-auto pt-2", collapsed ? "px-2" : "px-3")}>
+                        {UserCard({ compact: collapsed })}
                     </div>
                 </div>
             </aside>
@@ -283,11 +328,14 @@ export const Layout = ({ children }) => {
                                             className="h-14 w-auto object-contain"
                                         />
                                     </div>
-                                    <nav className="flex-1 px-3 space-y-1">
+                                    <nav className="flex-1 px-3 space-y-1 overflow-y-auto">
                                         {filteredNavItems.map(item => (
                                             <NavLink key={item.path} item={item} mobile />
                                         ))}
                                     </nav>
+                                    <div className="px-3 pt-2 pb-[calc(1rem+env(safe-area-inset-bottom))]">
+                                        {UserCard({ onPick: () => setMobileOpen(false) })}
+                                    </div>
                                 </div>
                             </SheetContent>
                         </Sheet>
@@ -346,22 +394,8 @@ export const Layout = ({ children }) => {
                                         <User className="w-5 h-5" />
                                     </Button>
                                 </DropdownMenuTrigger>
-                                <DropdownMenuContent align="end" className="w-56">
-                                    <div className="px-2 py-1.5">
-                                        <p className="text-sm font-medium">{user?.name}</p>
-                                        <p className="text-xs text-muted-foreground">{user?.email}</p>
-                                    </div>
-                                    <DropdownMenuSeparator />
-                                    {(user?.has_pin || ['tecnico', 'coordinador', 'asesor'].includes(user?.role)) && (
-                                        <DropdownMenuItem onClick={() => setPinOpen(true)} data-testid="change-pin-btn">
-                                            <KeyRound className="w-4 h-4 mr-2" />
-                                            {user?.has_pin || user?.role === 'tecnico' ? 'Cambiar mi PIN' : 'Crear mi PIN'}
-                                        </DropdownMenuItem>
-                                    )}
-                                    <DropdownMenuItem onClick={handleLogout} data-testid="logout-btn">
-                                        <LogOut className="w-4 h-4 mr-2" />
-                                        Cerrar Sesión
-                                    </DropdownMenuItem>
+                                <DropdownMenuContent align="end" className="w-60">
+                                    {AccountItems()}
                                 </DropdownMenuContent>
                             </DropdownMenu>
                         </div>
@@ -378,6 +412,7 @@ export const Layout = ({ children }) => {
             {/* Técnicos en celular: deben instalar la app la primera vez */}
             <InstallAppGate user={user} onLogout={handleLogout} />
             <ChangePinDialog open={pinOpen} onOpenChange={setPinOpen} />
+            <ChangePasswordDialog open={pwOpen} onOpenChange={setPwOpen} />
             <ForcePasswordChange />
 
             {/* Mobile bottom navigation */}
