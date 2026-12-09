@@ -36,9 +36,14 @@ import { Reportes } from './pages/Reportes';
 import { Comprobantes } from './pages/Comprobantes';
 import { Consolidacion } from './pages/Consolidacion';
 import { ConnectionBanner } from './components/ConnectionBanner';
+import { installFriendlyLoadErrors } from './lib/friendlyErrors';
+
 import { AlertasRollos } from './pages/AlertasRollos';
 import { homeFor } from './lib/utils';
 import './App.css';
+
+// Avisos amables cuando una pantalla no puede cargar sus datos
+installFriendlyLoadErrors();
 
 const ProtectedRoute = ({ children, allowedRoles, excludeRoles }) => {
     const { user, loading, isAuthenticated } = useAuth();
