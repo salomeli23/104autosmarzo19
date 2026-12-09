@@ -35,6 +35,7 @@ import { Priorizar } from './pages/Priorizar';
 import { Reportes } from './pages/Reportes';
 import { Comprobantes } from './pages/Comprobantes';
 import { Consolidacion } from './pages/Consolidacion';
+import { ConnectionBanner } from './components/ConnectionBanner';
 import { AlertasRollos } from './pages/AlertasRollos';
 import { homeFor } from './lib/utils';
 import './App.css';
@@ -353,6 +354,7 @@ function App() {
                 <BrowserRouter>
                     <AppRoutes />
                     <Toaster position="top-right" richColors />
+                    <ConnectionBanner />
                 </BrowserRouter>
             </AuthProvider>
         </ThemeProvider>
