@@ -105,6 +105,8 @@ const COORDINATOR_FLOW = [
     { path: '/autos-salida', label: 'Listos para entrega', short: 'Entrega', icon: LogOutIcon },
     { path: '/reportes', label: 'Reportes', short: 'Reportes', icon: FileSpreadsheet },
 ].map((item, i, all) => ({ ...item, step: i + 1, last: i === all.length - 1, roles: ['coordinador'] }));
+// Inicio del coordinador (resumen rápido) va antes de los pasos
+COORDINATOR_FLOW.unshift({ path: '/inicio-coordinador', label: 'Inicio', short: 'Inicio', icon: LayoutDashboard, roles: ['coordinador'] });
 
 export const Layout = ({ children }) => {
     const { user, logout } = useAuth();

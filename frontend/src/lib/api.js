@@ -279,6 +279,7 @@ export const inspectionsAPI = {
 // Priorizar: orden de la cola de cada técnico (coordinador)
 export const coordinatorQueuesAPI = {
     list: () => api.get('/coordinator/queues'),
+    summary: () => api.get('/coordinator/summary'),
     save: (techId, orderIds) => api.put(`/coordinator/queues/${techId}`, { order_ids: orderIds }),
     reset: (techId) => api.delete(`/coordinator/queues/${techId}`),
 };

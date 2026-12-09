@@ -7646,6 +7646,37 @@ def _tech_query(tech_id: str) -> dict:
                     {"assigned_technicians.id": tech_id}]}
 
 
+@api_router.get("/coordinator/summary")
+async def coordinator_summary(current_user: dict = Depends(require_roles([UserRole.ADMIN, UserRole.COORDINADOR]))):
+    """Resumen liviano para el inicio del coordinador: solo conteos de cada paso del flujo y lo que más lleva esperando.
+    Todas las consultas van en paralelo para que cargue rápido."""
+    today = get_colombia_time().strftime("%Y-%m-%d")
+    day_start, day_end = range_bounds(today, today)
+    released = [OrderStatus.SERVICIO_COMPLETADO.value, OrderStatus.TERMINADO_FALTA_PAGO.value, OrderStatus.TERMINADO_PAGADO.value]
+    real = {"is_test": {"$ne": True}}
+    q = {
+        "citas_hoy": db.orders.count_documents({"date": today, "status": {"$ne": OrderStatus.DESISTIMIENTO.value}, **real}),
+        "por_ingresar_hoy": db.orders.count_documents({"date": today, "status": OrderStatus.AGENDADO.value, **real}),
+        "clientes_bot": db.callbell_leads.count_documents({"status": "pendiente", "form_since": CALLBELL_LEADS_SINCE.isoformat()}),
+        "por_asignar": db.orders.count_documents({"status": OrderStatus.EN_REVISION.value, **real}),
+        "en_corte": db.orders.count_documents({"status": OrderStatus.EN_CORTE.value, **real}),
+        "por_instalar": db.orders.count_documents({"status": OrderStatus.ASIGNADO.value, **real}),
+        "en_instalacion": db.orders.count_documents({"status": OrderStatus.EN_PROCESO.value, **real}),
+        "en_calidad": db.orders.count_documents({"status": OrderStatus.EN_CALIDAD.value, **real}),
+        "ppf_por_aprobar": db.ppf_cut_requests.count_documents({"status": "pendiente"}),
+        "listos_entrega": db.orders.count_documents({"status": {"$in": released}, "delivered_at": {"$in": [None]}, **real}),
+        "entregados_hoy": db.orders.count_documents({"delivered_at": {"$gte": day_start, "$lt": day_end}, **real}),
+    }
+    waiting_q = db.orders.find(
+        {"status": OrderStatus.EN_REVISION.value, **real},
+        {"_id": 0, "id": 1, "plate": 1, "brand": 1, "model": 1, "ingreso_at": 1, "is_priority": 1},
+    ).sort("ingreso_at", 1).limit(5).to_list(5)
+    *values, waiting = await asyncio.gather(*q.values(), waiting_q)
+    counts = dict(zip(q.keys(), values))
+    return {"date": today, "counts": counts, "waiting": waiting,
+            "updated_at": datetime.now(timezone.utc).isoformat()}
+
+
 @api_router.get("/coordinator/queues")
 async def coordinator_queues(current_user: dict = Depends(require_roles([UserRole.ADMIN, UserRole.COORDINADOR]))):
     """Cola de cada técnico: sus vehículos en Corte, Por instalar y En instalación, en el orden en que los atiende."""

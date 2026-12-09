@@ -35,6 +35,7 @@ import { Priorizar } from './pages/Priorizar';
 import { Reportes } from './pages/Reportes';
 import { Comprobantes } from './pages/Comprobantes';
 import { Consolidacion } from './pages/Consolidacion';
+import { CoordinadorInicio } from './pages/CoordinadorInicio';
 import { ConnectionBanner } from './components/ConnectionBanner';
 import { installFriendlyLoadErrors } from './lib/friendlyErrors';
 
@@ -245,6 +246,14 @@ function AppRoutes() {
                 element={
                     <ProtectedRoute allowedRoles={['admin', 'corte', 'coordinador']}>
                         <AlertasRollos />
+                    </ProtectedRoute>
+                } 
+            />
+            <Route 
+                path="/inicio-coordinador" 
+                element={
+                    <ProtectedRoute allowedRoles={['coordinador', 'admin']}>
+                        <CoordinadorInicio />
                     </ProtectedRoute>
                 } 
             />
