@@ -1667,6 +1667,32 @@ async def update_user_role(user_id: str, data: UserRoleUpdate, current_user: dic
     return {"message": "Rol actualizado", "role": data.role.value}
 
 
+class UserProfileUpdate(BaseModel):
+    name: str
+    username: Optional[str] = None  # vacío = sin nombre de usuario
+
+
+@api_router.put("/users/{user_id}/profile")
+async def update_user_profile(user_id: str, data: UserProfileUpdate, current_user: dict = Depends(require_roles([UserRole.ADMIN]))):
+    """El administrador corrige el nombre y el nombre de usuario de una cuenta."""
+    user = await db.users.find_one({"id": user_id}, {"_id": 0, "id": 1, "email": 1, "username": 1})
+    if not user:
+        raise HTTPException(status_code=404, detail="Usuario no encontrado")
+    name = " ".join((data.name or "").split())
+    if len(name) < 3:
+        raise HTTPException(status_code=400, detail="Escribe el nombre completo")
+    username = _clean_username(data.username)
+    if username and username != user.get("username") and await _login_taken(username, exclude_id=user_id):
+        raise HTTPException(status_code=400, detail=f"El usuario {username} ya existe")
+    if not username and user.get("email") == user.get("username"):
+        raise HTTPException(status_code=400, detail="Esta cuenta no tiene correo: debe tener un nombre de usuario para entrar")
+    update: Dict[str, Any] = {"name": name, "username": username}
+    if user.get("email") == user.get("username") and username:
+        update["email"] = username  # cuenta sin correo: el usuario también es su identificador
+    await db.users.update_one({"id": user_id}, {"$set": update})
+    return {"message": f"Usuario actualizado: {name}", "name": name, "username": username}
+
+
 class UserPasswordReset(BaseModel):
     new_password: str
 
@@ -10549,6 +10575,40 @@ async def remove_test_consolidation(current_user: dict = Depends(require_roles(R
         await db.alerts.delete_many({"order_id": {"$in": ids}})
     return {"message": f"{len(ids)} servicio(s) y {pays.deleted_count} pago(s) de prueba quitados" if ids else "No hay servicios de prueba",
             "removed": len(ids)}
+
+
+# Pedido del administrador (09-dic-2026): la cuenta de coordinador "María coordinadora" es de Mario Sánchez.
+RENAME_MARIO_SEED = "rename_maria_coordinadora_mario_sanchez_2026_12_09"
+
+
+@app.on_event("startup")
+async def rename_maria_coordinadora_once():
+    """Una sola vez: renombra la cuenta "María coordinadora" a "Mario Sánchez" y le pone el usuario msanchez
+    (si nadie más lo usa). Solo si hay exactamente una cuenta con ese nombre."""
+    from pymongo.errors import DuplicateKeyError
+    try:
+        await db.migrations.insert_one({"_id": RENAME_MARIO_SEED, "started_at": datetime.now(timezone.utc).isoformat()})
+    except DuplicateKeyError:
+        return
+    log = logging.getLogger(__name__)
+    try:
+        found = [u async for u in db.users.find({}, {"_id": 0, "id": 1, "name": 1, "role": 1, "email": 1, "username": 1})
+                 if _plain_name(u.get("name")) == "maria coordinadora"]
+        if len(found) != 1:
+            msg = f"{len(found)} cuenta(s) llamadas 'María coordinadora': no se cambió nada"
+        else:
+            u = found[0]
+            update: Dict[str, Any] = {"name": "Mario Sánchez"}
+            if not u.get("username") and not await _login_taken("msanchez", exclude_id=u["id"]):
+                update["username"] = "msanchez"
+            await db.users.update_one({"id": u["id"]}, {"$set": update})
+            msg = "María coordinadora → Mario Sánchez" + (" · usuario msanchez" if update.get("username") else "")
+        await db.migrations.update_one({"_id": RENAME_MARIO_SEED}, {"$set": {
+            "finished_at": datetime.now(timezone.utc).isoformat(), "message": msg}})
+        log.info(f"[usuarios] {msg}")
+    except Exception as e:
+        await db.migrations.delete_one({"_id": RENAME_MARIO_SEED})
+        log.warning(f"No se pudo renombrar a María coordinadora: {e}")
 
 
 # Pedido del administrador (18-nov-2026): borrar los técnicos de prueba Juan Técnico, Pedro Técnico y tecnico1…tecnico6.

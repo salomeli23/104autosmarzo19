@@ -13,7 +13,7 @@ import { AccessShareCard } from '../components/AccessShareCard';
 import { DeleteUserButton, DeleteUserPinCard } from '../components/DeleteUser';
 import { CallbellSettingsCard } from '../components/CallbellSettingsCard';
 import { toast } from 'sonner';
-import { Settings as SettingsIcon, Users, Shield, User, KeyRound, Eye, EyeOff, UserPlus, LockKeyhole, Hash } from 'lucide-react';
+import { Settings as SettingsIcon, Users, Shield, User, KeyRound, Eye, EyeOff, UserPlus, LockKeyhole, Hash, Pencil } from 'lucide-react';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from '../components/ui/dialog';
 import { DiscountCodesSection } from '../components/DiscountCodesSection';
 import { SedesSection, CarSeriesSection, ServiceExtrasSection, TechnicianRolesSection } from '../components/SettingsSections';
@@ -55,6 +55,8 @@ export const Settings = () => {
 
     // Restablecer contraseña (admin)
     const [resetUser, setResetUser] = useState(null);
+    const [editUser, setEditUser] = useState(null); // { id, name, username, email }
+    const [savingEdit, setSavingEdit] = useState(false);
     const [pinUser, setPinUser] = useState(null);
     const [pinValue, setPinValue] = useState('');
     const [entryValue, setEntryValue] = useState('');
@@ -192,6 +194,22 @@ export const Settings = () => {
             toast.error(typeof detail === 'string' ? detail : 'No se pudo actualizar la contraseña');
         } finally {
             setResetting(false);
+        }
+    };
+
+    const saveEdit = async () => {
+        try {
+            setSavingEdit(true);
+            const { data } = await usersAPI.updateProfile(editUser.id, { name: editUser.name, username: editUser.username || null });
+            setUsers(prev => prev.map(x => (x.id === editUser.id
+                ? { ...x, name: data.name, username: data.username, email: x.email === x.username && data.username ? data.username : x.email } : x)));
+            toast.success(data.message);
+            setEditUser(null);
+        } catch (error) {
+            const detail = error.response?.data?.detail;
+            toast.error(typeof detail === 'string' ? detail : 'No se pudo guardar');
+        } finally {
+            setSavingEdit(false);
         }
     };
 
@@ -565,6 +583,10 @@ export const Settings = () => {
                                                 <span className="hidden sm:inline">{u.has_pin ? `ID ${u.entry_id || '—'} · PIN` : 'Asignar ID y PIN'}</span>
                                             </Button>
                                         )}
+                                        <Button variant="outline" size="sm" onClick={() => setEditUser({ id: u.id, name: u.name, username: u.username || '', email: u.email })} data-testid={`edit-user-btn-${u.id}`}>
+                                            <Pencil className="w-4 h-4 sm:mr-1" />
+                                            <span className="hidden sm:inline">Editar</span>
+                                        </Button>
                                         <Button
                                             variant="outline"
                                             size="sm"
@@ -616,6 +638,35 @@ export const Settings = () => {
                             {savingPin ? 'Guardando...' : 'Guardar acceso'}
                         </Button>
                     </DialogFooter>
+                </DialogContent>
+            </Dialog>
+
+            <Dialog open={!!editUser} onOpenChange={(v) => !v && !savingEdit && setEditUser(null)}>
+                <DialogContent className="max-w-sm" data-testid="edit-user-dialog">
+                    <DialogHeader>
+                        <DialogTitle className="font-heading text-xl">Editar usuario</DialogTitle>
+                        <DialogDescription>{editUser?.email !== editUser?.username ? editUser?.email : 'Cuenta sin correo'}</DialogDescription>
+                    </DialogHeader>
+                    {editUser && (
+                        <div className="space-y-3">
+                            <div className="space-y-2">
+                                <Label htmlFor="edit-user-name">Nombre completo</Label>
+                                <Input id="edit-user-name" value={editUser.name} onChange={(e) => setEditUser(u => ({ ...u, name: e.target.value }))} data-testid="edit-user-name" />
+                            </div>
+                            <div className="space-y-2">
+                                <Label htmlFor="edit-user-username">Usuario para entrar</Label>
+                                <Input id="edit-user-username" autoCapitalize="none" autoComplete="off" placeholder="Ej. msanchez" value={editUser.username}
+                                    onChange={(e) => setEditUser(u => ({ ...u, username: e.target.value.toLowerCase().replace(/\s/g, '') }))} data-testid="edit-user-username" />
+                                <p className="text-xs text-muted-foreground">La contraseña no cambia. Si tiene correo, puede seguir entrando con el correo.</p>
+                            </div>
+                            <div className="flex flex-col-reverse sm:flex-row gap-2">
+                                <Button variant="outline" className="sm:flex-1" onClick={() => setEditUser(null)} disabled={savingEdit}>Cancelar</Button>
+                                <Button className="sm:flex-1" onClick={saveEdit} disabled={savingEdit || editUser.name.trim().length < 3} data-testid="edit-user-save">
+                                    {savingEdit ? 'Guardando...' : 'Guardar'}
+                                </Button>
+                            </div>
+                        </div>
+                    )}
                 </DialogContent>
             </Dialog>
 

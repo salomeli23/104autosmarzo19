@@ -42,6 +42,7 @@ export const usersAPI = {
     getTechnicians: () => api.get('/users/technicians'),
     updateRole: (userId, role) => api.put(`/users/${userId}/role`, { role }),
     resetPassword: (userId, newPassword) => api.put(`/users/${userId}/password`, { new_password: newPassword }),
+    updateProfile: (userId, data) => api.put(`/users/${userId}/profile`, data),
     setPin: (userId, data) => api.put(`/users/${userId}/pin`, data),
     bulkTechnicians: (technicians) => api.post('/users/technicians/bulk', { technicians }),
     deleteUser: (userId, pin) => api.post(`/users/${userId}/delete`, { pin }),
