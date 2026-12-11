@@ -38,12 +38,14 @@ export const CallbellLeadsPanel = ({ onSchedule, refreshKey, onSynced }) => {
     const [scheduled, setScheduled] = useState([]);
     const [tab, setTab] = useState('pendiente');
     const [syncing, setSyncing] = useState(false);
+    const [link, setLink] = useState(null); // { linked, since }
     const { user } = useAuth();
     const isAdvisor = user?.role === 'asesor';
 
     const load = useCallback(() => {
         callbellAPI.leads('pendiente').then(res => setLeads(res.data || [])).catch(() => setLeads([]));
         callbellAPI.leads('agendado').then(res => setScheduled(res.data || [])).catch(() => setScheduled([]));
+        callbellAPI.me().then(res => setLink(res.data)).catch(() => {});
     }, []);
 
     useEffect(() => { load(); }, [load, refreshKey]);
@@ -75,7 +77,7 @@ export const CallbellLeadsPanel = ({ onSchedule, refreshKey, onSynced }) => {
                     <div>
                         <p className="font-heading text-lg flex items-center gap-2"><Bot className="w-5 h-5 text-emerald-400" /> Clientes Bot</p>
                         <p className="text-xs text-muted-foreground">
-                            Clientes del equipo de Callbell con el formulario de agendamiento diligenciado en el chat. Revisa y toca Agendar para crear la cita.
+                            Clientes del equipo de Callbell con el formulario de agendamiento diligenciado en el chat{link?.since ? `, desde el ${new Date(`${link.since}T12:00:00`).toLocaleDateString('es-CO', { day: 'numeric', month: 'long' })}` : ''}. Revisa y toca Agendar para crear la cita.
                         </p>
                     </div>
                     <Button size="sm" variant="outline" onClick={sync} disabled={syncing} data-testid="callbell-sync">
@@ -109,7 +111,14 @@ export const CallbellLeadsPanel = ({ onSchedule, refreshKey, onSynced }) => {
                         </div>
                     )
                 ) : leads.length === 0 ? (
-                    <p className="text-sm text-muted-foreground">No hay leads por ingresar.</p>
+                    isAdvisor && link && !link.linked ? (
+                        <p className="text-sm text-amber-300 rounded-md border border-amber-500/40 bg-amber-500/5 p-3" data-testid="callbell-not-linked">
+                            Tu cuenta todavía no está vinculada con tu usuario de Callbell, por eso no te llegan tus clientes.
+                            Pídele al administrador que la vincule en Configuración → Callbell → Asesores de Callbell (botón Vincular).
+                        </p>
+                    ) : (
+                        <p className="text-sm text-muted-foreground">No tienes clientes del bot por ingresar. Cuando el bot te asigne uno con el formulario lleno, aparece aquí.</p>
+                    )
                 ) : leads.map(l => (
                     <div key={l.uuid} className="rounded-md border p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2" data-testid={`callbell-lead-${l.uuid}`}>
                         <div className="min-w-0 text-sm">

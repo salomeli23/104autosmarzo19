@@ -4011,7 +4011,8 @@ CALLBELL_CONFIG_KEY = "callbell_config"
 CALLBELL_POLL_SECONDS = 600  # revisión periódica por si se pierde un webhook
 CALLBELL_LOOKBACK_DAYS = 30   # tope de la revisión
 # Solo cuentan los formularios enviados desde esta fecha (hora de Colombia): pedido del 18-nov-2026 "desde ayer en adelante"
-CALLBELL_LEADS_SINCE = datetime(2026, 11, 17, 5, 0, tzinfo=timezone.utc)  # 17-nov-2026 00:00 en Colombia
+# Pedido del 11-dic-2026: desde hoy solo los leads de esta semana en adelante (lunes 7-dic-2026 00:00 en Colombia)
+CALLBELL_LEADS_SINCE = datetime(2026, 12, 7, 5, 0, tzinfo=timezone.utc)
 # Versión de la lectura de formularios: al cambiarla, la siguiente revisión vuelve a mirar todo desde CALLBELL_LEADS_SINCE
 CALLBELL_PARSER_VERSION = 6  # v4: asesor · v5: sin frases como nombre · v6: marcas ("Huper Optik") no son nombre
 _callbell_sync_lock = asyncio.Lock()
@@ -4051,10 +4052,25 @@ async def _callbell_advisor(assigned: Optional[str]) -> Optional[dict]:
     email = str(assigned or "").strip().lower()
     if not email:
         return None
-    return await db.users.find_one(
+    found = await db.users.find_one(
         {"role": {"$in": [UserRole.ASESOR.value, UserRole.ADMIN.value]}, "is_active": {"$ne": False},
          "$or": [{"callbell_email": email}, {"email": email}]},
         {"_id": 0, "id": 1, "name": 1, "role": 1}, sort=[("callbell_email", -1)])
+    if found:
+        return found
+    # Cuenta creada con nombre de usuario (sin el correo de Callbell): se vincula sola si el nombre es el mismo
+    agent = await db.callbell_agents.find_one({"email": email}, {"_id": 0, "name": 1})
+    target = _plain_name((agent or {}).get("name"))
+    if not target:
+        return None
+    same = [u async for u in db.users.find(
+        {"role": UserRole.ASESOR.value, "is_active": {"$ne": False}, "callbell_email": {"$in": [None, ""]}},
+        {"_id": 0, "id": 1, "name": 1, "role": 1}) if _plain_name(u.get("name")) == target]
+    if len(same) != 1:
+        return None
+    await db.users.update_one({"id": same[0]["id"]}, {"$set": {"callbell_email": email}})
+    logging.getLogger(__name__).info(f"[callbell] {same[0]['name']} vinculado con Callbell por su nombre")
+    return same[0]
 
 
 async def _callbell_agent_fields(contact: dict, agents: List[dict]) -> dict:
@@ -4364,8 +4380,11 @@ async def callbell_leads(status: str = "pendiente", current_user: dict = Depends
     (los que tiene asignados en Callbell)."""
     query: Dict[str, Any] = {"status": status}
     if status == "pendiente":
-        # Los leads que quedaron de revisiones anteriores (formularios de antes del 18-nov) no se muestran
+        # Solo los formularios desde la fecha de inicio (esta semana en adelante); los anteriores no se muestran
         query["form_since"] = CALLBELL_LEADS_SINCE.isoformat()
+    else:
+        # Agendados: solo los de citas desde la fecha de inicio
+        query["order_date"] = {"$gte": (CALLBELL_LEADS_SINCE - timedelta(hours=5)).strftime("%Y-%m-%d")}
     if current_user.get("role") == UserRole.ASESOR.value:
         query["advisor_id"] = current_user["id"]
     leads = await db.callbell_leads.find(query, {"_id": 0}).sort("updated_at", -1).to_list(300)
@@ -4385,6 +4404,16 @@ async def callbell_leads(status: str = "pendiente", current_user: dict = Depends
                       "order_time": o.get("scheduled_time") or l.get("order_time"), "order_status": o.get("status"),
                       "order_plate": o.get("plate")})
     return leads
+
+
+@api_router.get("/integrations/callbell/me")
+async def callbell_me(current_user: dict = Depends(require_roles([UserRole.ADMIN, UserRole.ASESOR, UserRole.COORDINADOR]))):
+    """Si la cuenta del asesor está vinculada con su usuario de Callbell (si no, no le llegan sus leads)."""
+    email = str(current_user.get("callbell_email") or "").lower()
+    if not email and await db.callbell_agents.find_one({"email": str(current_user.get("email") or "").lower()}, {"_id": 1}):
+        email = str(current_user.get("email")).lower()
+    return {"linked": bool(email), "callbell_email": email or None,
+            "since": (CALLBELL_LEADS_SINCE - timedelta(hours=5)).strftime("%Y-%m-%d")}
 
 
 @api_router.post("/integrations/callbell/leads/{lead_uuid}/discard")
