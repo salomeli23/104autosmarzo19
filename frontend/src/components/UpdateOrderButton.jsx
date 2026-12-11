@@ -587,13 +587,13 @@ export const UpdateOrderButton = ({ order, onUpdated, className, size = 'sm' }) 
                                 <Textarea value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Opcional" rows={2} />
                             </div>
                             <div className="space-y-2">
-                                <Label className="flex items-center gap-1"><Lock className="w-3.5 h-3.5" /> Contraseña *</Label>
+                                <Label className="flex items-center gap-1"><Lock className="w-3.5 h-3.5" /> Tu PIN (5 dígitos) *</Label>
                                 <Input
                                     type="password"
                                     inputMode="numeric"
                                     value={password}
                                     onChange={(e) => setPassword(e.target.value)}
-                                    placeholder="Contraseña para actualizar"
+                                    placeholder="Tu PIN personal"
                                     data-testid="update-order-password"
                                 />
                             </div>

@@ -37,6 +37,7 @@ import { Comprobantes } from './pages/Comprobantes';
 import { Consolidacion } from './pages/Consolidacion';
 import { CoordinadorInicio } from './pages/CoordinadorInicio';
 import { ConnectionBanner } from './components/ConnectionBanner';
+import { SessionPinGate } from './components/SessionPinGate';
 import { installFriendlyLoadErrors } from './lib/friendlyErrors';
 
 import { AlertasRollos } from './pages/AlertasRollos';
@@ -59,6 +60,11 @@ const ProtectedRoute = ({ children, allowedRoles, excludeRoles }) => {
 
     if (!isAuthenticated) {
         return <Navigate to="/login" replace />;
+    }
+
+    // Toda sesión confirma el PIN personal (o lo crea) antes de usar la app
+    if (user?.must_change_password || user?.pin_required || user?.pin_setup_required) {
+        return <SessionPinGate />;
     }
 
     if ((allowedRoles && !allowedRoles.includes(user?.role)) || excludeRoles?.includes(user?.role)) {

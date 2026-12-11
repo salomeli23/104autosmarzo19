@@ -47,7 +47,7 @@ export const AuthProvider = ({ children }) => {
         return userData;
     };
 
-    // Ingreso de técnicos con ID de entrada (10 dígitos) y PIN (4 dígitos)
+    // Ingreso de técnicos con ID de entrada (10 dígitos) y PIN (5 dígitos; el anterior de 4 también entra)
     const loginWithPin = async (entryId, pin) => {
         const response = await authAPI.pinLogin({ entry_id: entryId, pin });
         const { access_token, user: userData } = response.data;
@@ -70,6 +70,25 @@ export const AuthProvider = ({ children }) => {
         return userData;
     };
 
+    // Sesión desbloqueada con el PIN (o recién creado): guarda el nuevo token
+    const unlock = (accessToken, userData) => {
+        localStorage.setItem('token', accessToken);
+        localStorage.setItem('user', JSON.stringify(userData));
+        setUser(userData);
+    };
+
+    // Si el servidor dice que falta el PIN, se vuelve a leer el usuario para mostrar la pantalla del PIN
+    useEffect(() => {
+        const onPinRequired = () => {
+            authAPI.me().then(res => {
+                setUser(res.data);
+                localStorage.setItem('user', JSON.stringify(res.data));
+            }).catch(() => {});
+        };
+        window.addEventListener('pin-required', onPinRequired);
+        return () => window.removeEventListener('pin-required', onPinRequired);
+    }, []);
+
     // Vuelve a leer el usuario (por ejemplo, después de crear su PIN)
     const refreshUser = async () => {
         const response = await authAPI.me();
@@ -91,6 +110,7 @@ export const AuthProvider = ({ children }) => {
         loginWithPin,
         register,
         refreshUser,
+        unlock,
         logout,
         isAuthenticated: !!user,
         isAdmin: user?.role === 'admin',

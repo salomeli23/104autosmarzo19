@@ -155,26 +155,45 @@ def hash_password(password: str) -> str:
 def verify_password(password: str, hashed: str) -> bool:
     return bcrypt.checkpw(password.encode('utf-8'), hashed.encode('utf-8'))
 
-def create_token(user_id: str, email: str, role: str) -> str:
+def create_token(user_id: str, email: str, role: str, pin_ok: bool = False) -> str:
+    """pin_ok: la sesión ya confirmó el PIN personal (sin eso solo se puede confirmar o crear el PIN)."""
     payload = {
         "user_id": user_id,
         "email": email,
         "role": role,
+        "pin_ok": bool(pin_ok),
         "exp": datetime.now(timezone.utc) + timedelta(hours=JWT_EXPIRATION_HOURS)
     }
     return jwt.encode(payload, JWT_SECRET, algorithm=JWT_ALGORITHM)
 
-async def get_current_user(credentials: HTTPAuthorizationCredentials = Depends(security)):
+SESSION_PIN_REQUIRED = "PIN_REQUERIDO"  # el frontend lo usa para mostrar la pantalla del PIN
+
+
+async def _user_from_token(credentials: HTTPAuthorizationCredentials) -> dict:
     try:
         payload = jwt.decode(credentials.credentials, JWT_SECRET, algorithms=[JWT_ALGORITHM])
-        user = await db.users.find_one({"id": payload["user_id"]}, {"_id": 0})
-        if not user:
-            raise HTTPException(status_code=401, detail="Usuario no encontrado")
-        return user
     except jwt.ExpiredSignatureError:
         raise HTTPException(status_code=401, detail="Token expirado")
     except jwt.InvalidTokenError:
         raise HTTPException(status_code=401, detail="Token inválido")
+    user = await db.users.find_one({"id": payload["user_id"]}, {"_id": 0})
+    if not user:
+        raise HTTPException(status_code=401, detail="Usuario no encontrado")
+    user["_pin_ok"] = bool(payload.get("pin_ok"))
+    return user
+
+
+async def get_session_user(credentials: HTTPAuthorizationCredentials = Depends(security)):
+    """Usuario de la sesión aunque todavía no haya confirmado su PIN (para /auth/me y para confirmar o crear el PIN)."""
+    return await _user_from_token(credentials)
+
+
+async def get_current_user(credentials: HTTPAuthorizationCredentials = Depends(security)):
+    """Toda sesión debe confirmar el PIN personal después de entrar; sin eso no se puede usar la app."""
+    user = await _user_from_token(credentials)
+    if not user["_pin_ok"] or _pin_setup_required(user):
+        raise HTTPException(status_code=403, detail=SESSION_PIN_REQUIRED)
+    return user
 
 def require_roles(allowed_roles: List[UserRole]):
     async def role_checker(current_user: dict = Depends(get_current_user)):
@@ -284,6 +303,8 @@ class UserResponse(BaseModel):
     has_pin: bool = False  # el técnico puede ingresar con PIN
     entry_id: Optional[str] = None  # ID de entrada del técnico (solo lo ve el administrador)
     must_change_password: bool = False  # cuenta creada con contraseña temporal: la cambia al entrar
+    pin_required: bool = False        # la sesión todavía debe confirmar el PIN personal
+    pin_setup_required: bool = False  # debe crear su PIN de 5 dígitos (no tiene, o tiene uno de 4)
     username: Optional[str] = None  # nombre de usuario para entrar (opcional)
     created_at: str
 
@@ -746,11 +767,48 @@ IP_WINDOW_MINUTES = 15
 _pin_ip_fails: Dict[str, List[datetime]] = {}
 
 
+PIN_LENGTH = 5  # PIN personal de 5 dígitos: para entrar y para las aprobaciones dentro del flujo
+WEAK_PINS = {"12345", "54321", "01234", "43210", "98765", "56789", "11223", "12321"}
+
+
 def _valid_pin(pin: str) -> str:
+    """PIN nuevo: 5 dígitos, sin todos iguales ni consecutivos."""
     pin = (pin or "").strip()
-    if not re.fullmatch(r"\d{4}", pin):
-        raise HTTPException(status_code=400, detail="El PIN debe tener 4 dígitos")
+    if not re.fullmatch(r"\d{%d}" % PIN_LENGTH, pin):
+        raise HTTPException(status_code=400, detail=f"El PIN debe tener {PIN_LENGTH} dígitos")
+    if len(set(pin)) == 1 or pin in WEAK_PINS:
+        raise HTTPException(status_code=400, detail="Elige un PIN más seguro (no repetido ni consecutivo)")
     return pin
+
+
+def _pin_setup_required(user: dict) -> bool:
+    """Debe crear su PIN de 5 dígitos: no tiene PIN o el que tiene es de los anteriores (4 dígitos)."""
+    return not user.get("pin_hash") or int(user.get("pin_len") or 0) != PIN_LENGTH
+
+
+async def _check_own_pin(user_id: str, pin: Optional[str], what: str = "confirmar") -> dict:
+    """Valida el PIN personal del usuario. 5 fallos lo bloquean 5 minutos (también para entrar)."""
+    user = await db.users.find_one({"id": user_id}, {"_id": 0})
+    if not user or _pin_setup_required(user):
+        raise HTTPException(status_code=400, detail="Primero crea tu PIN de 5 dígitos")
+    now = datetime.now(timezone.utc)
+    if user.get("pin_locked_until") and datetime.fromisoformat(user["pin_locked_until"]) > now:
+        mins = max(1, int((datetime.fromisoformat(user["pin_locked_until"]) - now).total_seconds() // 60) + 1)
+        raise HTTPException(status_code=429, detail=f"Demasiados intentos. Intenta de nuevo en {mins} minuto(s)")
+    pin = (pin or "").strip()
+    if not pin:
+        raise HTTPException(status_code=400, detail=f"Escribe tu PIN para {what}")
+    if not re.fullmatch(r"\d{4,5}", pin) or not verify_password(pin, user["pin_hash"]):
+        fails = int(user.get("pin_fails") or 0) + 1
+        if fails >= PIN_MAX_FAILS:
+            await db.users.update_one({"id": user_id}, {"$set": {
+                "pin_fails": 0, "pin_locked_until": (now + timedelta(minutes=PIN_LOCK_MINUTES)).isoformat()}})
+            raise HTTPException(status_code=429, detail=f"Demasiados intentos. Intenta de nuevo en {PIN_LOCK_MINUTES} minutos")
+        await db.users.update_one({"id": user_id}, {"$set": {"pin_fails": fails}})
+        raise HTTPException(status_code=400, detail=f"PIN incorrecto ({PIN_MAX_FAILS - fails} intento(s) más)")
+    if user.get("pin_fails"):
+        await db.users.update_one({"id": user_id}, {"$set": {"pin_fails": 0, "pin_locked_until": None}})
+    return user
 
 
 async def _free_entry_id(entry_id: str, user_id: Optional[str] = None) -> str:
@@ -799,7 +857,7 @@ async def pin_login(data: PinLogin, request: Request):
     if user and user.get("pin_locked_until") and datetime.fromisoformat(user["pin_locked_until"]) > now:
         mins = max(1, int((datetime.fromisoformat(user["pin_locked_until"]) - now).total_seconds() // 60) + 1)
         raise HTTPException(status_code=429, detail=f"Demasiados intentos. Intenta de nuevo en {mins} minuto(s)")
-    ok = bool(user and user.get("pin_hash") and re.fullmatch(r"\d{4}", pin) and verify_password(pin, user["pin_hash"]))
+    ok = bool(user and user.get("pin_hash") and re.fullmatch(r"\d{4,5}", pin) and verify_password(pin, user["pin_hash"]))
     if not ok:
         _pin_ip_fails[ip].append(now)
         if user:
@@ -814,13 +872,14 @@ async def pin_login(data: PinLogin, request: Request):
         raise HTTPException(status_code=401, detail="ID de entrada o PIN incorrecto")
     await db.users.update_one({"id": user["id"]}, {"$set": {"pin_fails": 0, "pin_locked_until": None,
                                                            "last_pin_login_at": now.isoformat()}})
-    token = create_token(user["id"], user["email"], user["role"])
+    # Entró con su PIN: la sesión ya está confirmada (si su PIN es de 4 dígitos, la app le pide crear el de 5)
+    token = create_token(user["id"], user["email"], user["role"], pin_ok=True)
     return TokenResponse(
         access_token=token,
         user=UserResponse(
             id=user["id"], email=user["email"], name=user["name"], role=UserRole(user["role"]),
             phone=user.get("phone"), tecnico_roles=user.get("tecnico_roles") or [], has_pin=True,
-            created_at=user["created_at"],
+            created_at=user["created_at"], pin_setup_required=_pin_setup_required(user),
         ),
     )
 
@@ -843,7 +902,7 @@ async def set_user_pin(user_id: str, data: PinUpdate, current_user: dict = Depen
     else:
         existing = await db.users.find_one({"id": user_id, "pin_hash": {"$exists": True, "$ne": None}}, {"_id": 1})
         if not existing:
-            raise HTTPException(status_code=400, detail="Escribe el PIN de 4 dígitos")
+            raise HTTPException(status_code=400, detail="Escribe el PIN de 5 dígitos")
     await db.users.update_one({"id": user_id}, {"$set": upd})
     return {"message": f"Acceso de {user['name']} actualizado", "has_pin": True, "entry_id": entry_id}
 
@@ -953,7 +1012,7 @@ async def send_access_sms(user_id: str, data: AccessSms, request: Request,
     sms_name = sms.plain_text(user["name"]).split(" ")[0][:20] or "Hola"
     if user.get("role") == UserRole.TECNICO.value and user.get("entry_id") and user.get("pin_hash"):
         pin = (data.pin or "").strip()
-        if not re.fullmatch(r"\d{4}", pin) or not verify_password(pin, user["pin_hash"]):
+        if not re.fullmatch(r"\d{4,5}", pin) or not verify_password(pin, user["pin_hash"]):
             raise HTTPException(status_code=400, detail="El PIN no coincide con el del técnico; vuelve a ponérselo")
         # Corto, sin tildes y SIN enlace ni dominio: los operadores en Colombia filtran los SMS internacionales
         # que traen un enlace o un dominio (Twilio error 30007, probado con polarizados.space)
@@ -1049,24 +1108,45 @@ async def login(credentials: UserLogin):
     if not user or not verify_password(credentials.password, user["password"]):
         raise HTTPException(status_code=401, detail="Credenciales inválidas")
     
-    token = create_token(user["id"], user["email"], user["role"])
+    # Con contraseña la sesión empieza bloqueada: después pide el PIN personal (o crearlo, si no tiene el de 5 dígitos)
+    token = create_token(user["id"], user["email"], user["role"], pin_ok=False)
     return TokenResponse(
         access_token=token,
         user=UserResponse(
             id=user["id"], email=user["email"], name=user["name"],
             role=UserRole(user["role"]), phone=user.get("phone"), created_at=user["created_at"],
             must_change_password=bool(user.get("must_change_password")), username=user.get("username"),
+            has_pin=bool(user.get("pin_hash")), pin_required=True, pin_setup_required=_pin_setup_required(user),
         )
     )
 
-@api_router.get("/auth/me", response_model=UserResponse)
-async def get_me(current_user: dict = Depends(get_current_user)):
+def _me_response(u: dict, pin_ok: bool) -> UserResponse:
+    setup = _pin_setup_required(u)
     return UserResponse(
-        id=current_user["id"], email=current_user["email"], name=current_user["name"],
-        role=UserRole(current_user["role"]), phone=current_user.get("phone"), created_at=current_user["created_at"],
-        tecnico_roles=current_user.get("tecnico_roles") or [], has_pin=bool(current_user.get("pin_hash")),
-        must_change_password=bool(current_user.get("must_change_password")), username=current_user.get("username"),
+        id=u["id"], email=u["email"], name=u["name"],
+        role=UserRole(u["role"]), phone=u.get("phone"), created_at=u["created_at"],
+        tecnico_roles=u.get("tecnico_roles") or [], has_pin=bool(u.get("pin_hash")) and not setup,
+        must_change_password=bool(u.get("must_change_password")), username=u.get("username"),
+        pin_required=not pin_ok, pin_setup_required=setup,
     )
+
+
+@api_router.get("/auth/me", response_model=UserResponse)
+async def get_me(current_user: dict = Depends(get_session_user)):
+    return _me_response(current_user, current_user["_pin_ok"])
+
+
+class SessionPin(BaseModel):
+    pin: str
+
+
+@api_router.post("/auth/session-pin", response_model=TokenResponse)
+async def confirm_session_pin(data: SessionPin, current_user: dict = Depends(get_session_user)):
+    """Confirma el PIN personal después de entrar con la contraseña: devuelve la sesión ya desbloqueada."""
+    user = await _check_own_pin(current_user["id"], data.pin, "entrar")
+    await db.users.update_one({"id": user["id"]}, {"$set": {"last_pin_login_at": datetime.now(timezone.utc).isoformat()}})
+    return TokenResponse(access_token=create_token(user["id"], user["email"], user["role"], pin_ok=True),
+                         user=_me_response(user, True))
 
 
 class OwnPasswordChange(BaseModel):
@@ -1075,7 +1155,7 @@ class OwnPasswordChange(BaseModel):
 
 
 @api_router.put("/auth/me/password")
-async def change_own_password(data: OwnPasswordChange, current_user: dict = Depends(get_current_user)):
+async def change_own_password(data: OwnPasswordChange, current_user: dict = Depends(get_session_user)):
     """El usuario cambia su contraseña (obligatorio la primera vez si la cuenta se creó con una temporal)."""
     user = await db.users.find_one({"id": current_user["id"]}, {"_id": 0, "password": 1})
     if not user or not verify_password(data.current_password or "", user["password"]):
@@ -1098,20 +1178,22 @@ class OwnPinChange(BaseModel):
 
 
 @api_router.put("/auth/me/pin")
-async def change_own_pin(data: OwnPinChange, current_user: dict = Depends(get_current_user)):
-    """El usuario cambia su propio PIN de ingreso: pide el PIN actual. 5 fallos bloquean el cambio (y el ingreso) 5 minutos."""
+async def change_own_pin(data: OwnPinChange, current_user: dict = Depends(get_session_user)):
+    """Crear el PIN personal de 5 dígitos (si no tiene, o tiene uno de 4) o cambiarlo (pide el actual).
+    Al crearlo, la sesión queda desbloqueada. 5 fallos bloquean el cambio (y el ingreso) 5 minutos."""
     user = await db.users.find_one({"id": current_user["id"]}, {"_id": 0})
-    if user and not user.get("pin_hash") and user.get("role") in RESCHEDULE_PIN_ROLES:
-        # Primer PIN de un coordinador o asesor: confirma con su contraseña de ingreso
-        if not data.password or not user.get("password") or not verify_password(data.password, user["password"]):
-            raise HTTPException(status_code=400, detail="La contraseña no es correcta")
+    if user and _pin_setup_required(user):
+        # Recién entró con su contraseña o con su PIN anterior: crea el PIN de 5 dígitos
         new_pin = _valid_pin(data.new_pin)
-        if len(set(new_pin)) == 1 or new_pin in ("1234", "4321", "0123", "9876"):
-            raise HTTPException(status_code=400, detail="Elige un PIN más seguro (no repetido ni consecutivo)")
         await db.users.update_one({"id": user["id"]}, {"$set": {
-            "pin_hash": hash_password(new_pin), "pin_fails": 0, "pin_locked_until": None,
+            "pin_hash": hash_password(new_pin), "pin_len": PIN_LENGTH, "pin_fails": 0, "pin_locked_until": None,
             "pin_changed_at": datetime.now(timezone.utc).isoformat()}})
-        return {"message": "PIN creado. Con él autorizas reagendar citas", "has_pin": True}
+        user = await db.users.find_one({"id": user["id"]}, {"_id": 0})
+        return {"message": "PIN creado. Úsalo al entrar y para aprobar dentro de la app", "has_pin": True,
+                "access_token": create_token(user["id"], user["email"], user["role"], pin_ok=True),
+                "user": _me_response(user, True).model_dump()}
+    if not current_user.get("_pin_ok"):
+        raise HTTPException(status_code=403, detail=SESSION_PIN_REQUIRED)
     if not user or not user.get("pin_hash"):
         raise HTTPException(status_code=400, detail="Tu usuario no ingresa con PIN")
     now = datetime.now(timezone.utc)
@@ -1119,7 +1201,7 @@ async def change_own_pin(data: OwnPinChange, current_user: dict = Depends(get_cu
         mins = max(1, int((datetime.fromisoformat(user["pin_locked_until"]) - now).total_seconds() // 60) + 1)
         raise HTTPException(status_code=429, detail=f"Demasiados intentos. Intenta de nuevo en {mins} minuto(s)")
     current = (data.current_pin or "").strip()
-    if not re.fullmatch(r"\d{4}", current) or not verify_password(current, user["pin_hash"]):
+    if not re.fullmatch(r"\d{4,5}", current) or not verify_password(current, user["pin_hash"]):
         fails = int(user.get("pin_fails") or 0) + 1
         if fails >= PIN_MAX_FAILS:
             await db.users.update_one({"id": user["id"]}, {"$set": {
@@ -1130,10 +1212,9 @@ async def change_own_pin(data: OwnPinChange, current_user: dict = Depends(get_cu
     new_pin = _valid_pin(data.new_pin)
     if new_pin == current:
         raise HTTPException(status_code=400, detail="El PIN nuevo debe ser diferente al actual")
-    if len(set(new_pin)) == 1 or new_pin in ("1234", "4321", "0123", "9876"):
-        raise HTTPException(status_code=400, detail="Elige un PIN más seguro (no repetido ni consecutivo)")
     await db.users.update_one({"id": user["id"]}, {"$set": {
-        "pin_hash": hash_password(new_pin), "pin_fails": 0, "pin_locked_until": None, "pin_changed_at": now.isoformat()}})
+        "pin_hash": hash_password(new_pin), "pin_len": PIN_LENGTH, "pin_fails": 0, "pin_locked_until": None,
+        "pin_changed_at": now.isoformat()}})
     return {"message": "PIN actualizado. Úsalo la próxima vez que ingreses"}
 
 # ==================== USERS ENDPOINTS ====================
@@ -1667,6 +1748,19 @@ async def update_user_role(user_id: str, data: UserRoleUpdate, current_user: dic
     return {"message": "Rol actualizado", "role": data.role.value}
 
 
+@api_router.post("/users/{user_id}/reset-pin")
+async def reset_user_pin(user_id: str, current_user: dict = Depends(require_roles([UserRole.ADMIN]))):
+    """El administrador borra el PIN de un usuario que lo olvidó: al entrar de nuevo, la app le pide crear uno."""
+    user = await db.users.find_one({"id": user_id}, {"_id": 0, "id": 1, "name": 1, "role": 1})
+    if not user:
+        raise HTTPException(status_code=404, detail="Usuario no encontrado")
+    if user["role"] == UserRole.TECNICO.value:
+        raise HTTPException(status_code=400, detail="A los técnicos asígnales un PIN nuevo con su ID de entrada")
+    await db.users.update_one({"id": user_id}, {"$unset": {"pin_hash": "", "pin_len": ""},
+                                                "$set": {"pin_fails": 0, "pin_locked_until": None}})
+    return {"message": f"PIN de {user['name']} borrado: al entrar creará uno nuevo"}
+
+
 class UserProfileUpdate(BaseModel):
     name: str
     username: Optional[str] = None  # vacío = sin nombre de usuario
@@ -1790,29 +1884,14 @@ async def update_user_sede(user_id: str, data: UserSedeUpdate, current_user: dic
 @api_router.post("/orders", response_model=OrderResponse)
 async def create_order(order: OrderCreate, current_user: dict = Depends(require_roles([UserRole.ADMIN, UserRole.ASESOR, UserRole.COORDINADOR]))):
     """Step 1: Create new appointment - Status: AGENDADO"""
-    # Validate confirmation PIN
-    settings = await db.settings.find_one({"key": "booking_pin"}, {"_id": 0})
-    expected_pin = (settings or {}).get("value", "00000")
-
-    # Cita por PRIORIDAD: requiere código de autorización dedicado (default 00000)
+    # Prioridad y postventa también se autorizan con el PIN personal de quien agenda (desde el 11-dic-2026)
     if order.is_priority:
-        prio_settings = await db.settings.find_one({"key": "priority_pin"}, {"_id": 0})
-        expected_priority = (prio_settings or {}).get("value", "00000")
-        if not order.authorization_code:
-            raise HTTPException(status_code=400, detail="Código de autorización requerido para citas por prioridad")
-        if str(order.authorization_code).strip() != str(expected_priority).strip():
-            raise HTTPException(status_code=400, detail="Código de autorización inválido")
+        await _check_own_pin(current_user["id"], order.authorization_code, "agendar por prioridad")
     elif order.is_postventa and order.authorization_code is not None:
-        # Postventa agendada desde "Nueva Cita": contraseña propia (default 00000)
-        pv_settings = await db.settings.find_one({"key": "postventa_pin"}, {"_id": 0})
-        expected_postventa = (pv_settings or {}).get("value", "00000")
-        if str(order.authorization_code).strip() != str(expected_postventa).strip():
-            raise HTTPException(status_code=400, detail="Contraseña de postventa incorrecta")
+        await _check_own_pin(current_user["id"], order.authorization_code, "agendar la postventa")
     else:
-        if not order.confirmation_pin:
-            raise HTTPException(status_code=400, detail="PIN de confirmación requerido")
-        if str(order.confirmation_pin).strip() != str(expected_pin).strip():
-            raise HTTPException(status_code=400, detail="PIN de confirmación incorrecto")
+        # La cita se confirma con el PIN personal de quien la agenda
+        await _check_own_pin(current_user["id"], order.confirmation_pin, "confirmar la cita")
 
     # "Sin pago" solo se permite en servicios de postventa, y siempre vale 0
     if any(s.no_charge for s in order.services):
@@ -4583,10 +4662,7 @@ async def release_bahia(
     
     if payload.completed:
         # Require PIN
-        settings = await db.settings.find_one({"key": "completion_pin"}, {"_id": 0})
-        expected_pin = (settings or {}).get("value", "11111")
-        if not payload.completion_pin or str(payload.completion_pin).strip() != str(expected_pin).strip():
-            raise HTTPException(status_code=400, detail="PIN de completar servicio incorrecto")
+        await _check_own_pin(current_user["id"], payload.completion_pin, "completar el servicio")
         
         # Limit photos
         photos = payload.completion_photos or []
@@ -5238,11 +5314,12 @@ async def add_extra_ppf_cut(order_id: str, data: ExtraPpfCutRequest,
     if not (data.pin or "").strip():
         req = await _create_ppf_request(order, "adicional", plan[0], reason, data.confirm_extra_cut, current_user)
         return {"message": "Corte adicional enviado a aprobación del coordinador", "request": req, "queued": True}
-    await _verify_coordinator_pin(data.pin)
+    approver = await _reschedule_authorizer(data.pin, current_user["id"], [UserRole.COORDINADOR.value, UserRole.ADMIN.value],
+                                            "de un coordinador")
     res = await _execute_extra_ppf_cut(order, plan, reason, current_user, "pin_coordinador")
     summary = "; ".join(f"{l['part']} {l['metros']} m" for l in plan[0])
     await create_alert("coordinador", AlertType.CORTE_PPF_ADICIONAL, f"Corte PPF adicional · {order.get('plate')}",
-                       f"{current_user.get('name')} registró con PIN de coordinador: {summary}. Motivo: {reason}", order_id)
+                       f"{current_user.get('name')} registró con el PIN de {approver['name']}: {summary}. Motivo: {reason}", order_id)
     return {"message": "Corte adicional de PPF registrado", **res}
 
 
@@ -6927,18 +7004,8 @@ _confirm_pin_fails: Dict[str, List[datetime]] = {}
 
 
 async def _check_payment_confirm_pin(pin: Optional[str], user_id: str):
-    now = datetime.now(timezone.utc)
-    recent = [t for t in _confirm_pin_fails.get(user_id, []) if t > now - timedelta(minutes=PIN_LOCK_MINUTES)]
-    _confirm_pin_fails[user_id] = recent
-    if len(recent) >= PIN_MAX_FAILS:
-        raise HTTPException(status_code=429, detail=f"Demasiados PIN errados. Intenta de nuevo en {PIN_LOCK_MINUTES} minutos")
-    pin = (pin or "").strip()
-    doc = await db.settings.find_one({"key": PAYMENT_CONFIRM_PIN_KEY}, {"_id": 0, "value_hash": 1})
-    ok = bool(pin) and (verify_password(pin, doc["value_hash"]) if (doc or {}).get("value_hash") else pin == PAYMENT_CONFIRM_PIN_DEFAULT)
-    if not ok:
-        _confirm_pin_fails[user_id].append(now)
-        raise HTTPException(status_code=400, detail="PIN incorrecto para confirmar el pago" if pin else "Escribe el PIN para confirmar el pago")
-    _confirm_pin_fails.pop(user_id, None)
+    """Confirmar un pago se hace con el PIN personal de quien confirma (desde el 11-dic-2026; antes un PIN común)."""
+    await _check_own_pin(user_id, pin, "confirmar el pago")
 
 
 @api_router.put("/settings/payment-confirm-pin")
@@ -8826,10 +8893,8 @@ async def update_order_services(
     if order.get("status") in (OrderStatus.ENTREGADO.value, OrderStatus.DESISTIMIENTO.value):
         raise HTTPException(status_code=400, detail="No se puede actualizar una orden entregada o desistida")
 
-    pin_doc = await db.settings.find_one({"key": "update_order_pin"}, {"_id": 0})
-    expected_pin = (pin_doc or {}).get("value", "00000")
-    if str(data.password).strip() != str(expected_pin).strip():
-        raise HTTPException(status_code=400, detail="Contraseña incorrecta")
+    # Se autoriza con el PIN personal de quien actualiza la orden
+    await _check_own_pin(current_user["id"], data.password, "actualizar la orden")
 
     if not data.services:
         raise HTTPException(status_code=400, detail="La orden debe tener al menos un servicio")
@@ -9266,17 +9331,20 @@ RESCHEDULE_PIN_ROLES = [UserRole.COORDINADOR.value, UserRole.ASESOR.value]
 _reschedule_pin_fails: Dict[str, List[datetime]] = {}
 
 
-async def _reschedule_authorizer(pin: str, requester_id: str) -> dict:
-    """Devuelve el coordinador o asesor dueño del PIN. 5 PIN errados del mismo usuario bloquean 5 minutos."""
+async def _reschedule_authorizer(pin: str, requester_id: str, roles: Optional[List[str]] = None,
+                                 who: str = "de un coordinador o de un asesor") -> dict:
+    """Devuelve quién autoriza: el usuario (de esos roles) dueño del PIN personal. 5 PIN errados del mismo usuario
+    bloquean 5 minutos."""
     now = datetime.now(timezone.utc)
     recent = [t for t in _reschedule_pin_fails.get(requester_id, []) if t > now - timedelta(minutes=PIN_LOCK_MINUTES)]
     _reschedule_pin_fails[requester_id] = recent
     if len(recent) >= PIN_MAX_FAILS:
         raise HTTPException(status_code=429, detail=f"Demasiados PIN errados. Intenta de nuevo en {PIN_LOCK_MINUTES} minutos")
     pin = (pin or "").strip()
-    if re.fullmatch(r"\d{4}", pin):
+    if re.fullmatch(r"\d{4,5}", pin):
         users = await db.users.find(
-            {"role": {"$in": RESCHEDULE_PIN_ROLES}, "pin_hash": {"$exists": True, "$ne": None}, "active": {"$ne": False}},
+            {"role": {"$in": roles or RESCHEDULE_PIN_ROLES}, "pin_hash": {"$exists": True, "$ne": None},
+             "pin_len": PIN_LENGTH, "active": {"$ne": False}, "is_active": {"$ne": False}},
             {"_id": 0, "id": 1, "name": 1, "role": 1, "pin_hash": 1},
         ).to_list(200)
         # Primero el PIN de quien está reagendando
@@ -9287,7 +9355,7 @@ async def _reschedule_authorizer(pin: str, requester_id: str) -> dict:
                 return u
     _reschedule_pin_fails[requester_id].append(now)
     left = PIN_MAX_FAILS - len(_reschedule_pin_fails[requester_id])
-    raise HTTPException(status_code=400, detail="PIN incorrecto: usa el PIN de un coordinador o de un asesor"
+    raise HTTPException(status_code=400, detail=f"PIN incorrecto: usa el PIN {who}"
                         + (f" ({left} intento(s) más)" if 0 < left < PIN_MAX_FAILS else ""))
 
 

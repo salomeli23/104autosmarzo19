@@ -8,7 +8,6 @@ import { Label } from '../components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../components/ui/select';
 import { ROLE_LABELS } from '../lib/utils';
 import { BulkTechniciansCard } from '../components/BulkTechniciansCard';
-import { CoordinatorPinCard } from '../components/CoordinatorPinCard';
 import { AccessShareCard } from '../components/AccessShareCard';
 import { DeleteUserButton, DeleteUserPinCard } from '../components/DeleteUser';
 import { CallbellSettingsCard } from '../components/CallbellSettingsCard';
@@ -216,7 +215,7 @@ export const Settings = () => {
     const savePin = async (remove = false) => {
         if (!remove) {
             if (!/^\d{10}$/.test(entryValue) && entryValue !== (pinUser?.entry_id || '')) { toast.error('El ID de entrada debe tener 10 dígitos'); return; }
-            if (!(pinUser.has_pin && !pinValue) && !/^\d{4}$/.test(pinValue)) { toast.error('El PIN debe tener 4 dígitos'); return; }
+            if (!(pinUser.has_pin && !pinValue) && !/^\d{5}$/.test(pinValue)) { toast.error('El PIN debe tener 5 dígitos'); return; }
         }
         setSavingPin(true);
         try {
@@ -243,7 +242,7 @@ export const Settings = () => {
         }
         if (newUser.role === 'tecnico' && (newUser.pin || newUser.entry_id)) {
             if (!/^\d{10}$/.test(newUser.entry_id)) { toast.error('El ID de entrada debe tener 10 dígitos'); return; }
-            if (!/^\d{4}$/.test(newUser.pin)) { toast.error('El PIN debe tener 4 dígitos'); return; }
+            if (!/^\d{5}$/.test(newUser.pin)) { toast.error('El PIN debe tener 5 dígitos'); return; }
         }
         try {
             setCreatingUser(true);
@@ -297,156 +296,20 @@ export const Settings = () => {
             </div>
 
             {/* Booking PIN Configuration */}
-            <Card className="card-hover border-amber-500/30">
+            {/* Desde el 11-dic-2026 las aprobaciones usan el PIN personal de cada usuario (antes: PIN de citas, de completar servicio y de coordinador) */}
+            <Card className="card-hover border-primary/30" data-testid="personal-pin-info">
                 <CardHeader>
                     <CardTitle className="font-heading text-xl flex items-center gap-2">
-                        <KeyRound className="w-5 h-5 text-amber-400" />
-                        PIN de Confirmación de Citas
+                        <KeyRound className="w-5 h-5 text-primary" />
+                        PIN personal de 5 dígitos
                     </CardTitle>
                 </CardHeader>
-                <CardContent>
-                    <p className="text-sm text-muted-foreground mb-4">
-                        El PIN es solicitado al agendar una nueva cita para prevenir duplicados.
-                        Compártelo solo con asesores autorizados.
-                    </p>
-
-                    <div className="space-y-4">
-                        <div className="flex items-center gap-3 p-4 rounded-lg bg-muted/50 border border-border">
-                            <div className="flex-1">
-                                <p className="text-xs text-muted-foreground mb-1">PIN actual</p>
-                                <p className="font-mono text-2xl font-bold tracking-widest text-amber-400" data-testid="current-pin-display">
-                                    {pinLoading ? '••••' : (showPin ? bookingPin : '•'.repeat(bookingPin.length || 5))}
-                                </p>
-                            </div>
-                            <Button
-                                variant="ghost"
-                                size="sm"
-                                onClick={() => setShowPin(prev => !prev)}
-                                data-testid="toggle-pin-visibility"
-                            >
-                                {showPin ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                            </Button>
-                        </div>
-
-                        <div className="grid sm:grid-cols-2 gap-3">
-                            <div className="space-y-2">
-                                <Label htmlFor="new-pin">Nuevo PIN (4-10 dígitos)</Label>
-                                <Input
-                                    id="new-pin"
-                                    type="password"
-                                    inputMode="numeric"
-                                    maxLength={10}
-                                    value={newPin}
-                                    onChange={(e) => setNewPin(e.target.value.replace(/\D/g, ''))}
-                                    placeholder="Nuevo PIN"
-                                    data-testid="new-pin-input"
-                                />
-                            </div>
-                            <div className="space-y-2">
-                                <Label htmlFor="confirm-pin">Confirmar PIN</Label>
-                                <Input
-                                    id="confirm-pin"
-                                    type="password"
-                                    inputMode="numeric"
-                                    maxLength={10}
-                                    value={confirmPin}
-                                    onChange={(e) => setConfirmPin(e.target.value.replace(/\D/g, ''))}
-                                    placeholder="Repite el PIN"
-                                    data-testid="confirm-pin-input"
-                                />
-                            </div>
-                        </div>
-
-                        <Button
-                            onClick={handleSavePin}
-                            disabled={pinSaving || !newPin || newPin !== confirmPin}
-                            className="w-full sm:w-auto"
-                            data-testid="save-pin-btn"
-                        >
-                            <KeyRound className="w-4 h-4 mr-2" />
-                            {pinSaving ? 'Guardando...' : 'Actualizar PIN'}
-                        </Button>
-                    </div>
+                <CardContent className="space-y-2 text-sm text-muted-foreground">
+                    <p>Cada usuario tiene su propio PIN de 5 dígitos. Lo crea la primera vez que entra y la app se lo pide cada vez que inicia sesión.</p>
+                    <p>Con ese mismo PIN se aprueban los procesos: agendar citas (normal, prioridad y postventa), reagendar, actualizar órdenes, completar servicios, confirmar pagos y los cortes de PPF adicionales (con el PIN de un coordinador). Ya no hay códigos compartidos.</p>
+                    <p>Si alguien olvida su PIN, en Usuarios toca <b>Restablecer PIN</b>: al entrar creará uno nuevo. A los técnicos asígnales un PIN nuevo con su ID de entrada.</p>
                 </CardContent>
             </Card>
-
-            {/* Completion PIN Configuration */}
-            <Card className="card-hover border-green-500/30">
-                <CardHeader>
-                    <CardTitle className="font-heading text-xl flex items-center gap-2">
-                        <KeyRound className="w-5 h-5 text-green-400" />
-                        PIN de Completar Servicio
-                    </CardTitle>
-                </CardHeader>
-                <CardContent>
-                    <p className="text-sm text-muted-foreground mb-4">
-                        Solicitado al coordinador al marcar un servicio como completado al liberar la bahía.
-                    </p>
-
-                    <div className="space-y-4">
-                        <div className="flex items-center gap-3 p-4 rounded-lg bg-muted/50 border border-border">
-                            <div className="flex-1">
-                                <p className="text-xs text-muted-foreground mb-1">PIN actual</p>
-                                <p className="font-mono text-2xl font-bold tracking-widest text-green-400" data-testid="current-completion-pin-display">
-                                    {completionPinLoading ? '••••' : (showCompletionPin ? completionPin : '•'.repeat(completionPin.length || 5))}
-                                </p>
-                            </div>
-                            <Button
-                                variant="ghost"
-                                size="sm"
-                                onClick={() => setShowCompletionPin(prev => !prev)}
-                                data-testid="toggle-completion-pin-visibility"
-                            >
-                                {showCompletionPin ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                            </Button>
-                        </div>
-
-                        <div className="grid sm:grid-cols-2 gap-3">
-                            <div className="space-y-2">
-                                <Label htmlFor="new-completion-pin">Nuevo PIN (4-10 dígitos)</Label>
-                                <Input
-                                    id="new-completion-pin"
-                                    type="password"
-                                    inputMode="numeric"
-                                    maxLength={10}
-                                    value={newCompletionPin}
-                                    onChange={(e) => setNewCompletionPin(e.target.value.replace(/\D/g, ''))}
-                                    placeholder="Nuevo PIN"
-                                    data-testid="new-completion-pin-input"
-                                />
-                            </div>
-                            <div className="space-y-2">
-                                <Label htmlFor="confirm-completion-pin">Confirmar PIN</Label>
-                                <Input
-                                    id="confirm-completion-pin"
-                                    type="password"
-                                    inputMode="numeric"
-                                    maxLength={10}
-                                    value={confirmCompletionPin}
-                                    onChange={(e) => setConfirmCompletionPin(e.target.value.replace(/\D/g, ''))}
-                                    placeholder="Repite el PIN"
-                                    data-testid="confirm-completion-pin-input"
-                                />
-                            </div>
-                        </div>
-
-                        <Button
-                            onClick={handleSaveCompletionPin}
-                            disabled={completionPinSaving || !newCompletionPin || newCompletionPin !== confirmCompletionPin}
-                            className="w-full sm:w-auto bg-green-600 hover:bg-green-700"
-                            data-testid="save-completion-pin-btn"
-                        >
-                            <KeyRound className="w-4 h-4 mr-2" />
-                            {completionPinSaving ? 'Guardando...' : 'Actualizar PIN'}
-                        </Button>
-                    </div>
-                </CardContent>
-            </Card>
-
-            <DiscountCodesSection />
-
-            <CallbellSettingsCard />
-            <CoordinatorPinCard />
             <DeleteUserPinCard />
             <BulkTechniciansCard onDone={() => usersAPI.getAll().then(res => setUsers(res.data)).catch(() => {})} />
 
@@ -506,10 +369,10 @@ export const Settings = () => {
                                     </div>
                                 </div>
                                 <div className="space-y-2">
-                                    <Label htmlFor="new-user-pin">PIN (4 dígitos)</Label>
-                                    <Input id="new-user-pin" inputMode="numeric" maxLength={4} autoComplete="off" value={newUser.pin}
-                                        onChange={(e) => setNewUser(u => ({ ...u, pin: e.target.value.replace(/\D/g, '').slice(0, 4) }))}
-                                        placeholder="Ej. 1111" className="w-32 font-mono tracking-widest" data-testid="new-user-pin" />
+                                    <Label htmlFor="new-user-pin">PIN (5 dígitos)</Label>
+                                    <Input id="new-user-pin" inputMode="numeric" maxLength={5} autoComplete="off" value={newUser.pin}
+                                        onChange={(e) => setNewUser(u => ({ ...u, pin: e.target.value.replace(/\D/g, '').slice(0, 5) }))}
+                                        placeholder="Ej. 48261" className="w-32 font-mono tracking-widest" data-testid="new-user-pin" />
                                 </div>
                                 <p className="col-span-2 text-xs text-muted-foreground">Con el ID de entrada y el PIN el técnico entra desde "Ingreso de técnicos con PIN" en el login.</p>
                             </div>
@@ -587,6 +450,17 @@ export const Settings = () => {
                                             <Pencil className="w-4 h-4 sm:mr-1" />
                                             <span className="hidden sm:inline">Editar</span>
                                         </Button>
+                                        {u.role !== 'tecnico' && u.id !== user?.id && (
+                                            <Button variant="outline" size="sm" data-testid={`reset-pin-btn-${u.id}`}
+                                                onClick={async () => {
+                                                    if (!window.confirm(`¿Borrar el PIN de ${u.name}? Al entrar de nuevo deberá crear uno.`)) return;
+                                                    try { const { data } = await usersAPI.resetPin(u.id); toast.success(data.message); }
+                                                    catch (e) { toast.error(e.response?.data?.detail || 'No se pudo restablecer el PIN'); }
+                                                }}>
+                                                <KeyRound className="w-4 h-4 sm:mr-1" />
+                                                <span className="hidden sm:inline">Restablecer PIN</span>
+                                            </Button>
+                                        )}
                                         <Button
                                             variant="outline"
                                             size="sm"
@@ -625,10 +499,10 @@ export const Settings = () => {
                         </div>
                     </div>
                     <div className="space-y-1">
-                        <Label>{pinUser?.has_pin ? 'Nuevo PIN (déjalo vacío para no cambiarlo)' : 'PIN (4 dígitos)'}</Label>
-                        <Input inputMode="numeric" maxLength={4} autoComplete="off" value={pinValue}
-                            onChange={(e) => setPinValue(e.target.value.replace(/\D/g, '').slice(0, 4))}
-                            placeholder="4 dígitos" className="font-mono text-xl tracking-[0.5em] text-center" data-testid="pin-input" />
+                        <Label>{pinUser?.has_pin ? 'Nuevo PIN (déjalo vacío para no cambiarlo)' : 'PIN (5 dígitos)'}</Label>
+                        <Input inputMode="numeric" maxLength={5} autoComplete="off" value={pinValue}
+                            onChange={(e) => setPinValue(e.target.value.replace(/\D/g, '').slice(0, 5))}
+                            placeholder="5 dígitos" className="font-mono text-xl tracking-[0.5em] text-center" data-testid="pin-input" />
                     </div>
                     <DialogFooter className="gap-2">
                         {pinUser?.has_pin && (

@@ -206,7 +206,7 @@ export const ExtraPpfCutDialog = ({ order, onClose, onDone }) => {
                 </div>
 
                 <div className="rounded-lg border border-cyan-500/40 bg-cyan-500/5 p-3 space-y-2">
-                    <Label className="flex items-center gap-2"><ShieldCheck className="w-4 h-4 text-cyan-400" /> PIN de coordinador (si está presente)</Label>
+                    <Label className="flex items-center gap-2"><ShieldCheck className="w-4 h-4 text-cyan-400" /> PIN personal de un coordinador (si está presente)</Label>
                     <p className="text-xs text-muted-foreground">Sin PIN, el corte va a la cola y el coordinador lo aprueba desde su sesión. Con PIN se aprueba y descuenta al momento.</p>
                     <Input type="password" inputMode="numeric" autoComplete="off" maxLength={10} value={pin}
                         onChange={(e) => setPin(e.target.value.replace(/\D/g, ''))} placeholder="El coordinador digita su PIN" className="max-w-xs font-mono" data-testid="extra-pin" />

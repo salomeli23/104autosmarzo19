@@ -30,7 +30,7 @@ export const ConfirmPinDialog = ({ open, onSubmit, onClose }) => {
         <Dialog open={!!open} onOpenChange={(v) => !v && !busy && onClose()}>
             <DialogContent className="max-w-xs" data-testid="confirm-pin-dialog">
                 <DialogHeader>
-                    <DialogTitle className="flex items-center gap-2"><Lock className="w-5 h-5 text-emerald-400" /> PIN para confirmar</DialogTitle>
+                    <DialogTitle className="flex items-center gap-2"><Lock className="w-5 h-5 text-emerald-400" /> Tu PIN para confirmar</DialogTitle>
                     <DialogDescription>{open}</DialogDescription>
                 </DialogHeader>
                 <form onSubmit={submit} className="space-y-3">

@@ -23,7 +23,7 @@ const parseList = (text) => text.split('\n').map(line => {
     const tens = parts.filter(p => /^\d{10}$/.test(p));
     const entry = tens[0];
     const phone = tens[1] || parts.find(p => /^\+?57\d{10}$/.test(p)) || '';
-    const pin = parts.find(p => /^\d{4}$/.test(p));
+    const pin = parts.find(p => /^\d{5}$/.test(p));
     const name = parts.find(p => !/^\d+$/.test(p) && !/^-+$/.test(p) && !/^(técnico|tecnico|id de entrada|pin)$/i.test(p));
     return entry && name ? { name, entry_id: entry, pin: pin || '1111', phone } : null;
 }).filter(Boolean);
@@ -57,7 +57,7 @@ export const BulkTechniciansCard = ({ onDone }) => {
 
     const submit = async () => {
         const list = rows.filter(r => r.name.trim());
-        const bad = list.find(r => !/^\d{10}$/.test(r.entry_id) || !/^\d{4}$/.test(r.pin));
+        const bad = list.find(r => !/^\d{10}$/.test(r.entry_id) || !/^\d{5}$/.test(r.pin));
         if (bad) {
             toast.error(`${bad.name}: el ID de entrada debe tener 10 dígitos y el PIN 4`);
             return;
@@ -90,7 +90,7 @@ export const BulkTechniciansCard = ({ onDone }) => {
             </CardHeader>
             <CardContent className="space-y-4">
                 <p className="text-sm text-muted-foreground">
-                    Cada técnico entra con su <b>ID de entrada</b> (10 dígitos) y su <b>PIN</b> (4 dígitos) desde "Ingreso de técnicos con PIN".
+                    Cada técnico entra con su <b>ID de entrada</b> (10 dígitos) y su <b>PIN</b> (5 dígitos) desde "Ingreso de técnicos con PIN".
                     Si ya existe un técnico con ese nombre solo se le asignan el ID y el PIN.
                 </p>
 
@@ -128,8 +128,8 @@ export const BulkTechniciansCard = ({ onDone }) => {
                             <Input inputMode="tel" value={r.phone || ''} placeholder="3001234567"
                                 onChange={(e) => update(i, { phone: e.target.value.replace(/[^\d+\s-]/g, '').slice(0, 16) })}
                                 className="font-mono" data-testid={`bulk-phone-${i}`} />
-                            <Input inputMode="numeric" maxLength={4} value={r.pin}
-                                onChange={(e) => update(i, { pin: e.target.value.replace(/\D/g, '').slice(0, 4) })} className="font-mono" />
+                            <Input inputMode="numeric" maxLength={5} value={r.pin}
+                                onChange={(e) => update(i, { pin: e.target.value.replace(/\D/g, '').slice(0, 5) })} className="font-mono" />
                             <Button type="button" variant="ghost" size="icon" className="text-red-500" onClick={() => setRows(prev => prev.filter((_, j) => j !== i))} aria-label="Quitar">
                                 <Trash2 className="w-4 h-4" />
                             </Button>

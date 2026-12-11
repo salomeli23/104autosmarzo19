@@ -373,7 +373,7 @@ export const Assign = () => {
             return;
         }
         if (releaseChoice === 'completed' && !releasePin) {
-            toast.error('Ingresa el PIN para completar el servicio');
+            toast.error('Escribe tu PIN para completar el servicio');
             return;
         }
         setReleaseProcessing(true);
@@ -814,7 +814,7 @@ export const Assign = () => {
                             <div className="space-y-2 p-3 rounded-lg border border-amber-500/30 bg-amber-500/5">
                                 <Label htmlFor="completion-pin" className="text-amber-400 flex items-center gap-2">
                                     <AlertTriangle className="w-4 h-4" />
-                                    PIN de Completar Servicio
+                                    Tu PIN (5 dígitos)
                                 </Label>
                                 <Input
                                     id="completion-pin"
@@ -823,7 +823,7 @@ export const Assign = () => {
                                     maxLength={10}
                                     value={releasePin}
                                     onChange={(e) => setReleasePin(e.target.value.replace(/\D/g, ''))}
-                                    placeholder="Ingresa el PIN"
+                                    placeholder="Tu PIN personal"
                                     data-testid="release-pin-input"
                                 />
                                 <p className="text-xs text-muted-foreground">Configurable por admin en /settings (default 11111)</p>

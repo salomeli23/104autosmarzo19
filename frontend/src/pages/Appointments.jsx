@@ -427,8 +427,8 @@ export const Appointments = () => {
             toast.error('Selecciona una nueva franja');
             return;
         }
-        if (rsPassword.length !== 4) {
-            toast.error('Escribe el PIN de 4 dígitos del coordinador o del asesor');
+        if (rsPassword.length < 4) {
+            toast.error('Escribe el PIN de 5 dígitos del coordinador o del asesor');
             return;
         }
         setRsLoading(true);
@@ -698,11 +698,11 @@ export const Appointments = () => {
                 return;
             }
             if (!formData.postventa_code.trim()) {
-                toast.error('Ingresa la contraseña de postventa');
+                toast.error('Escribe tu PIN para agendar la postventa');
                 return;
             }
         } else if (!formData.confirmation_pin || formData.confirmation_pin.trim() === '') {
-            toast.error('Ingresa el PIN de confirmación para agendar');
+            toast.error('Escribe tu PIN para agendar');
             return;
         }
 
@@ -1796,7 +1796,7 @@ export const Appointments = () => {
                                 <div className="space-y-2 p-3 rounded-lg border border-amber-500/30 bg-amber-500/5">
                                     <Label htmlFor="authorization_code" className="flex items-center gap-2 text-amber-400">
                                         <AlertCircle className="w-4 h-4" />
-                                        Código de Autorización *
+                                        Tu PIN (5 dígitos) *
                                     </Label>
                                     <Input
                                         id="authorization_code"
@@ -1806,12 +1806,12 @@ export const Appointments = () => {
                                         maxLength={10}
                                         value={formData.authorization_code}
                                         onChange={(e) => setFormData(prev => ({ ...prev, authorization_code: e.target.value.replace(/\D/g, '') }))}
-                                        placeholder="Ingresa el código de autorización"
+                                        placeholder="Tu PIN personal"
                                         required
                                         data-testid="appointment-auth-code-input"
                                     />
                                     <p className="text-xs text-muted-foreground">
-                                        Las citas por prioridad requieren autorización del administrador.
+                                        La cita por prioridad se autoriza con tu PIN personal.
                                     </p>
                                     <div className="mt-2">
                                         <Label htmlFor="priority_reason" className="text-xs">Motivo de prioridad (opcional)</Label>
@@ -1843,7 +1843,7 @@ export const Appointments = () => {
                                     <div className="space-y-2">
                                         <Label htmlFor="postventa_code" className="flex items-center gap-2 text-emerald-400">
                                             <Lock className="w-4 h-4" />
-                                            Contraseña de Postventa *
+                                            Tu PIN (5 dígitos) *
                                         </Label>
                                         <Input
                                             id="postventa_code"
@@ -1853,7 +1853,7 @@ export const Appointments = () => {
                                             maxLength={10}
                                             value={formData.postventa_code}
                                             onChange={(e) => setFormData(prev => ({ ...prev, postventa_code: e.target.value.replace(/\D/g, '') }))}
-                                            placeholder="Ingresa la contraseña de postventa"
+                                            placeholder="Tu PIN personal"
                                             data-testid="appointment-postventa-code"
                                         />
                                     </div>
@@ -1862,7 +1862,7 @@ export const Appointments = () => {
                                 <div className="space-y-2 p-3 rounded-lg border border-amber-500/30 bg-amber-500/5">
                                     <Label htmlFor="confirmation_pin" className="flex items-center gap-2 text-amber-400">
                                         <AlertCircle className="w-4 h-4" />
-                                        PIN de Confirmación *
+                                        Tu PIN (5 dígitos) *
                                     </Label>
                                     <Input
                                         id="confirmation_pin"
@@ -1872,12 +1872,12 @@ export const Appointments = () => {
                                         maxLength={10}
                                         value={formData.confirmation_pin}
                                         onChange={(e) => setFormData(prev => ({ ...prev, confirmation_pin: e.target.value.replace(/\D/g, '') }))}
-                                        placeholder="Ingresa el PIN para confirmar"
+                                        placeholder="Tu PIN personal"
                                         required
                                         data-testid="appointment-pin-input"
                                     />
                                     <p className="text-xs text-muted-foreground">
-                                        Se requiere PIN para evitar duplicados. Configúralo en Ajustes (Admin).
+                                        La cita se confirma con tu PIN personal, el mismo con el que entras.
                                     </p>
                                 </div>
                             )}
@@ -2271,21 +2271,21 @@ export const Appointments = () => {
                                 type="password"
                                 inputMode="numeric"
                                 autoComplete="off"
-                                maxLength={4}
+                                maxLength={5}
                                 value={rsPassword}
-                                onChange={(e) => setRsPassword(e.target.value.replace(/\D/g, '').slice(0, 4))}
+                                onChange={(e) => setRsPassword(e.target.value.replace(/\D/g, '').slice(0, 5))}
                                 placeholder="••••"
                                 className="mt-2 font-mono text-xl tracking-[0.5em] text-center h-12"
                                 data-testid="rs-password-input"
                             />
                             <p className="text-[11px] text-muted-foreground mt-1">
-                                Lo autoriza un coordinador o un asesor con su PIN de 4 dígitos. Si aún no tiene PIN, lo crea en su menú de usuario → Crear mi PIN.
+                                Lo autoriza un coordinador o un asesor con su PIN personal de 5 dígitos.
                             </p>
                         </div>
 
                         <Button
                             onClick={submitReschedule}
-                            disabled={rsLoading || !rsSlot || rsPassword.length !== 4}
+                            disabled={rsLoading || !rsSlot || rsPassword.length < 4}
                             className="w-full brand-glow"
                             data-testid="rs-confirm-btn"
                         >

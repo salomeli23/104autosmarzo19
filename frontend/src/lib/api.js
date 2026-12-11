@@ -21,6 +21,9 @@ api.interceptors.response.use(
             localStorage.removeItem('token');
             localStorage.removeItem('user');
             window.location.href = '/login';
+        } else if (error.response?.status === 403 && error.response?.data?.detail === 'PIN_REQUERIDO') {
+            // La sesión debe confirmar el PIN: la app muestra la pantalla del PIN
+            window.dispatchEvent(new Event('pin-required'));
         }
         return Promise.reject(error);
     }
@@ -34,6 +37,7 @@ export const authAPI = {
     pinLogin: (data) => api.post('/auth/pin-login', data),
     changePin: (data) => api.put('/auth/me/pin', data),
     changePassword: (data) => api.put('/auth/me/password', data),
+    sessionPin: (pin) => api.post('/auth/session-pin', { pin }),
 };
 
 // Users
@@ -43,6 +47,7 @@ export const usersAPI = {
     updateRole: (userId, role) => api.put(`/users/${userId}/role`, { role }),
     resetPassword: (userId, newPassword) => api.put(`/users/${userId}/password`, { new_password: newPassword }),
     updateProfile: (userId, data) => api.put(`/users/${userId}/profile`, data),
+    resetPin: (userId) => api.post(`/users/${userId}/reset-pin`),
     setPin: (userId, data) => api.put(`/users/${userId}/pin`, data),
     bulkTechnicians: (technicians) => api.post('/users/technicians/bulk', { technicians }),
     deleteUser: (userId, pin) => api.post(`/users/${userId}/delete`, { pin }),

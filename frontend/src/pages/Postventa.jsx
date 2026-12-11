@@ -83,7 +83,7 @@ export const Postventa = () => {
         if (!result?.vehicle_data) return;
         if (!form.time_slot) { toast.error('Selecciona una franja'); return; }
         if (!form.postventa_motivo.trim()) { toast.error('Describe el motivo'); return; }
-        if (!form.confirmation_pin) { toast.error('Ingresa el PIN de confirmación'); return; }
+        if (!form.confirmation_pin) { toast.error('Escribe tu PIN para agendar'); return; }
         try {
             setSaving(true);
             const v = result.vehicle_data;
@@ -337,7 +337,7 @@ export const Postventa = () => {
                         <div className="space-y-2 p-3 rounded-lg border border-amber-500/30 bg-amber-500/5">
                             <Label className="flex items-center gap-2 text-amber-400">
                                 <AlertCircle className="w-4 h-4" />
-                                PIN de Confirmación *
+                                Tu PIN (5 dígitos) *
                             </Label>
                             <Input
                                 type="password"
@@ -345,7 +345,7 @@ export const Postventa = () => {
                                 maxLength={10}
                                 value={form.confirmation_pin}
                                 onChange={(e) => setForm(f => ({ ...f, confirmation_pin: e.target.value.replace(/\D/g, '') }))}
-                                placeholder="PIN para agendar"
+                                placeholder="Tu PIN personal"
                                 data-testid="postventa-pin-input"
                             />
                         </div>

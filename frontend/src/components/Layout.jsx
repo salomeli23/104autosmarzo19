@@ -157,7 +157,7 @@ export const Layout = ({ children }) => {
     };
 
     // Opciones de la cuenta: PIN, contraseña y salir (en la barra de arriba y al tocar el nombre en el menú)
-    const showPin = user?.has_pin || ['tecnico', 'coordinador', 'asesor'].includes(user?.role);
+    const showPin = true; // todos tienen PIN personal de 5 dígitos
     const AccountItems = () => (
         <>
             <div className="px-2 py-1.5">
@@ -168,7 +168,7 @@ export const Layout = ({ children }) => {
             {showPin && (
                 <DropdownMenuItem onClick={() => setPinOpen(true)} data-testid="change-pin-btn">
                     <KeyRound className="w-4 h-4 mr-2" />
-                    {user?.has_pin || user?.role === 'tecnico' ? 'Cambiar mi PIN' : 'Crear mi PIN'}
+                    Cambiar mi PIN
                 </DropdownMenuItem>
             )}
             {user?.role !== 'tecnico' && (

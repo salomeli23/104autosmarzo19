@@ -5,11 +5,12 @@ import { ArrowLeft, Delete, Loader2, Wrench } from 'lucide-react';
 
 const ID_LENGTH = 10;
 const LEGACY_ID_LENGTH = 6; // IDs anteriores de 6 dígitos: se confirman con "Continuar"
-const PIN_LENGTH = 4;
+const PIN_LENGTH = 5;
+const LEGACY_PIN_LENGTH = 4; // PIN anterior de 4 dígitos: se confirma con "Entrar" y después la app pide crear el de 5
 const KEYS = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '', '0', 'del'];
 
 /**
- * Ingreso de técnicos: ID de entrada (10 dígitos; los anteriores de 6 con "Continuar") y después PIN (4 dígitos), con el teclado en pantalla
+ * Ingreso de técnicos: ID de entrada (10 dígitos; los anteriores de 6 con "Continuar") y después PIN (5 dígitos; el anterior de 4 con "Entrar"), con el teclado en pantalla
  * o el teclado físico.
  * Props: onLogin(entryId, pin) → Promise, onBack()
  */
@@ -58,12 +59,13 @@ export const TechnicianPinLogin = ({ onLogin, onBack }) => {
         const onKey = (e) => {
             if (/^\d$/.test(e.key)) press(e.key);
             else if (e.key === 'Enter' && step === 'id' && entryId.length === LEGACY_ID_LENGTH) setStep('pin');
+            else if (e.key === 'Enter' && step === 'pin' && pin.length === LEGACY_PIN_LENGTH) submit(pin);
             else if (e.key === 'Backspace') press('del');
             else if (e.key === 'Escape') { setEntryId(''); setPin(''); setStep('id'); }
         };
         window.addEventListener('keydown', onKey);
         return () => window.removeEventListener('keydown', onKey);
-    }, [press, step, entryId]);
+    }, [press, step, entryId, pin, submit]);
 
     const length = step === 'id' ? ID_LENGTH : PIN_LENGTH;
     const filled = (step === 'id' ? entryId : pin).length;
@@ -88,6 +90,13 @@ export const TechnicianPinLogin = ({ onLogin, onBack }) => {
                     )
                 ))}
             </div>
+            {step === 'pin' && pin.length === LEGACY_PIN_LENGTH && (
+                <div className="flex justify-center">
+                    <Button type="button" size="sm" variant="outline" onClick={() => submit(pin)} disabled={busy} data-testid="pin-legacy-enter">
+                        Entrar con mi PIN de 4 dígitos
+                    </Button>
+                </div>
+            )}
             {step === 'id' && entryId.length === LEGACY_ID_LENGTH && (
                 <div className="flex justify-center">
                     <Button type="button" size="sm" variant="outline" onClick={() => setStep('pin')} disabled={busy} data-testid="pin-id-continue">
