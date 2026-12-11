@@ -1901,6 +1901,12 @@ async def create_order(order: OrderCreate, current_user: dict = Depends(require_
             if s.no_charge:
                 s.price = 0
     
+    # Un asesor solo agenda sus propios leads de Callbell
+    if order.callbell_uuid and current_user.get("role") == UserRole.ASESOR.value:
+        owner = await db.callbell_leads.find_one({"uuid": order.callbell_uuid}, {"_id": 0, "advisor_id": 1})
+        if owner and owner.get("advisor_id") not in (None, current_user["id"]):
+            raise HTTPException(status_code=403, detail="Ese cliente del bot es de otro asesor")
+
     # Postventa: máx. 2 por franja y sin agenda los sábados
     if order.is_postventa:
         await _check_postventa_slot(order.date, None if order.is_priority else order.time_slot)
@@ -4071,9 +4077,11 @@ async def _callbell_agent_fields(contact: dict, agents: List[dict]) -> dict:
 
 
 async def _alert_advisor_or_all(advisor: Optional[dict], title: str, message: str, order_id: Optional[str] = None):
-    """Avisa al asesor dueño del lead; si el lead no tiene asesor, a todos los asesores."""
+    """Avisa solo al asesor dueño del lead. Si el lead todavía no tiene asesor en la app, avisa al administrador y al
+    coordinador (nunca a los demás asesores: cada asesor ve solo sus propios leads)."""
     if not advisor:
-        await create_alert("asesor", AlertType.CITA_CALLBELL, title, message, order_id)
+        await create_alert("admin", AlertType.CITA_CALLBELL, title, message, order_id)
+        await create_alert("coordinador", AlertType.CITA_CALLBELL, title, message, order_id)
         return
     await db.alerts.insert_one({"id": str(uuid.uuid4()), "recipient_id": advisor["id"], "alert_type": AlertType.CITA_CALLBELL.value,
                                 "title": title, "message": message, "order_id": order_id, "read": False,
@@ -4186,12 +4194,14 @@ async def _callbell_sync(full: bool = False) -> dict:
     if last and last > start:
         start = last - timedelta(minutes=15)
     contacts = await callbell.list_tagged_contacts(cfg["tag"], cfg.get("team_uuid"), start.strftime("%Y-%m-%dT%H:%M:%SZ"))
+    new_uuids: List[str] = []
     for c in contacts:
         try:
             existed = await db.callbell_leads.find_one({"uuid": c.get("uuid")}, {"_id": 1})
             r = await _callbell_import_contact(c, cfg, notify=False)
             if r == "pendiente" and not existed:
                 r = "nuevo"
+                new_uuids.append(c.get("uuid"))
         except Exception as e:  # un lead con problema no detiene a los demás
             logging.getLogger(__name__).warning(f"[callbell] lead {c.get('uuid')}: {e}")
             r = "error"
@@ -4202,10 +4212,20 @@ async def _callbell_sync(full: bool = False) -> dict:
         logging.getLogger(__name__).warning(f"[callbell] asignar leads a su asesor: {e}")
     nuevos = counts.get("nuevo", 0)
     if nuevos:
-        await create_alert("asesor", AlertType.CITA_CALLBELL, f"{nuevos} lead(s) nuevo(s) de Callbell",
-                           "Están en Agendamiento → Clientes Bot → Por ingresar.")
-        await create_alert("coordinador", AlertType.CITA_CALLBELL, f"{nuevos} lead(s) nuevo(s) de Callbell",
-                           "Están en Agendamiento → Clientes Bot → Por ingresar.")
+        # Cada asesor recibe solo el aviso de sus propios leads; el coordinador y el administrador, el total
+        per_advisor: Dict[str, int] = {}
+        async for l in db.callbell_leads.find({"uuid": {"$in": new_uuids}}, {"_id": 0, "advisor_id": 1}):
+            if l.get("advisor_id"):
+                per_advisor[l["advisor_id"]] = per_advisor.get(l["advisor_id"], 0) + 1
+        now_iso = datetime.now(timezone.utc).isoformat()
+        for adv_id, n in per_advisor.items():
+            await db.alerts.insert_one({"id": str(uuid.uuid4()), "recipient_id": adv_id, "alert_type": AlertType.CITA_CALLBELL.value,
+                                        "title": f"{n} lead(s) nuevo(s) de Callbell para ti",
+                                        "message": "Están en Agendamiento → Clientes Bot → Por ingresar.",
+                                        "order_id": None, "read": False, "created_at": now_iso})
+        for role in ("coordinador", "admin"):
+            await create_alert(role, AlertType.CITA_CALLBELL, f"{nuevos} lead(s) nuevo(s) de Callbell",
+                               "Están en Agendamiento → Clientes Bot → Por ingresar.")
     result = {"revisados": len(contacts), "citas_nuevas": 0, "nuevos": nuevos, "sin_formulario": counts.get("sin_formulario", 0),
               "sin_etiqueta": counts.get("sin_etiqueta", 0), "otro_equipo": counts.get("otro_equipo", 0),
               "leads": counts.get("pendiente", 0) + nuevos, "pendientes": counts.get("pendiente", 0) + nuevos,
@@ -4369,7 +4389,10 @@ async def callbell_leads(status: str = "pendiente", current_user: dict = Depends
 
 @api_router.post("/integrations/callbell/leads/{lead_uuid}/discard")
 async def callbell_discard_lead(lead_uuid: str, current_user: dict = Depends(require_roles([UserRole.ADMIN, UserRole.ASESOR, UserRole.COORDINADOR]))):
-    res = await db.callbell_leads.update_one({"uuid": lead_uuid, "status": "pendiente"}, {"$set": {
+    q: Dict[str, Any] = {"uuid": lead_uuid, "status": "pendiente"}
+    if current_user.get("role") == UserRole.ASESOR.value:
+        q["advisor_id"] = current_user["id"]  # un asesor solo descarta sus propios leads
+    res = await db.callbell_leads.update_one(q, {"$set": {
         "status": "descartado", "discarded_by_name": current_user.get("name"),
         "updated_at": datetime.now(timezone.utc).isoformat()}})
     if not res.matched_count:
