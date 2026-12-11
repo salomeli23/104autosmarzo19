@@ -5,6 +5,7 @@ from bson import Binary as BsonBinary
 from dotenv import load_dotenv
 from starlette.middleware.cors import CORSMiddleware
 from motor.motor_asyncio import AsyncIOMotorClient
+from pymongo import ReturnDocument
 import json
 import os
 import logging
@@ -345,7 +346,8 @@ class OrderCreate(BaseModel):
     client_phone: str
     client_email: Optional[EmailStr] = None
     client_cedula: Optional[str] = None
-    plate: str
+    plate: str = ""
+    sin_placa: Optional[bool] = False  # auto nuevo sin placa: se le asigna una placa provisional (SP0001…)
     brand: str
     model: str
     year: Optional[int] = None
@@ -379,6 +381,7 @@ class OrderResponse(BaseModel):
     client_email: Optional[str] = None
     client_cedula: Optional[str] = None
     plate: str
+    sin_placa: Optional[bool] = False  # placa provisional (auto nuevo); se cambia por la real
     brand: str
     model: str
     year: Optional[int] = None
@@ -1913,6 +1916,13 @@ async def create_order(order: OrderCreate, current_user: dict = Depends(require_
 
     # Block duplicate: same plate + same date (excluding desistimiento and postventa)
     # Postventa/Garantía sí permite múltiples órdenes para misma placa+fecha si fuera necesario
+    if order.sin_placa:
+        # Auto nuevo sin placa: placa provisional única SP0001, SP0002… (se cambia por la real cuando la tenga)
+        counter = await db.counters.find_one_and_update({"_id": "sin_placa"}, {"$inc": {"seq": 1}}, upsert=True,
+                                                        return_document=ReturnDocument.AFTER)
+        order.plate = f"SP{int(counter['seq']):04d}"
+    elif not (order.plate or "").strip():
+        raise HTTPException(status_code=400, detail="Escribe la placa (o marca Auto nuevo sin placa)")
     plate_upper = order.plate.upper()
     if not order.is_postventa:
         existing = await db.orders.find_one({
@@ -1966,6 +1976,7 @@ async def create_order(order: OrderCreate, current_user: dict = Depends(require_
         "client_email": order.client_email,
         "client_cedula": order.client_cedula,
         "plate": order.plate.upper(),
+        "sin_placa": bool(order.sin_placa),
         "brand": order.brand,
         "model": order.model,
         "year": order.year,
@@ -9512,6 +9523,29 @@ async def reschedule_appointment(
         "new_date": data.new_date, "new_time": new_scheduled_time,
         "email_sent": bool(email_id),
     }
+
+
+class RealPlate(BaseModel):
+    plate: str
+
+
+@api_router.patch("/orders/{order_id}/plate")
+async def set_real_plate(order_id: str, data: RealPlate,
+                         current_user: dict = Depends(require_roles([UserRole.ADMIN, UserRole.ASESOR, UserRole.COORDINADOR]))):
+    """Auto nuevo que llegó sin placa: se le pone la placa real cuando ya la tiene."""
+    plate = (data.plate or "").strip().upper()
+    if not re.fullmatch(r"[A-Z0-9]{6}", plate):
+        raise HTTPException(status_code=400, detail="La placa debe tener 6 caracteres (solo letras y números)")
+    order = await db.orders.find_one({"id": order_id}, {"_id": 0, "plate": 1, "sin_placa": 1})
+    if not order:
+        raise HTTPException(status_code=404, detail="Orden no encontrada")
+    if not order.get("sin_placa"):
+        raise HTTPException(status_code=400, detail="Esta orden ya tiene placa")
+    await db.orders.update_one({"id": order_id}, {"$set": {"plate": plate, "sin_placa": False, "provisional_plate": order["plate"],
+                                                           "updated_at": datetime.now(timezone.utc).isoformat()}})
+    await db.payments.update_many({"order_id": order_id}, {"$set": {"plate": plate}})
+    await log_order_history(order_id, "PLACA_ASIGNADA", order["plate"], plate, current_user["id"], current_user["name"], {})
+    return {"message": f"Placa {plate} asignada", "plate": plate}
 
 
 @api_router.patch("/orders/{order_id}/client-email")

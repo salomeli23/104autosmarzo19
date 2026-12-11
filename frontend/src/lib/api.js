@@ -60,6 +60,7 @@ export const ordersAPI = {
     // Step 1: Create appointment
     create: (data) => api.post('/orders', data),
     getAll: (params) => api.get('/orders', { params }),
+    setPlate: (orderId, plate) => api.patch(`/orders/${orderId}/plate`, { plate }),
     serviceInfo: (id) => api.get(`/orders/${id}/service-info`),
     // Actualizar orden (agregar/quitar servicios o cambiar valores) con contraseña
     updateServices: (orderId, data) => api.post(`/orders/${orderId}/update-services`, data),

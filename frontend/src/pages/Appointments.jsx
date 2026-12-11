@@ -97,6 +97,7 @@ export const Appointments = () => {
         postventa_code: '',
         postventa_motivo: '',
         original_order_id: '',
+        sin_placa: false,
     });
     // Confirmación final con reloj de 60 s
     const [confirmOpen, setConfirmOpen] = useState(false);
@@ -531,6 +532,7 @@ export const Appointments = () => {
             postventa_code: '',
             postventa_motivo: '',
             original_order_id: '',
+            sin_placa: false,
         });
         askedLookupsRef.current = new Set();
         setExistingMatch(null);
@@ -590,7 +592,7 @@ export const Appointments = () => {
     }, []);
 
     useEffect(() => {
-        if (!dialogOpen || formData.plate.length !== 6) return;
+        if (!dialogOpen || formData.sin_placa || formData.plate.length !== 6) return;
         checkExisting('plate', formData.plate);
     }, [dialogOpen, formData.plate, checkExisting]);
 
@@ -689,8 +691,8 @@ export const Appointments = () => {
         const isPriority = type === 'prioridad';
         const isPostventa = type === 'postventa';
 
-        if (formData.plate.length !== 6) {
-            toast.error('La placa debe tener 6 caracteres (solo letras y números)');
+        if (!formData.sin_placa && formData.plate.length !== 6) {
+            toast.error('La placa debe tener 6 caracteres, o marca "Auto nuevo sin placa"');
             return;
         }
         if (!formData.brand.trim() || !formData.model.trim()) {
@@ -779,7 +781,8 @@ export const Appointments = () => {
                 client_phone: formData.client_phone,
                 client_email: formData.client_email || null,
                 client_cedula: formData.client_cedula || null,
-                plate: formData.plate,
+                plate: formData.sin_placa ? '' : formData.plate,
+                sin_placa: !!formData.sin_placa,
                 brand: formData.brand,
                 model: formData.model,
                 year: null,
@@ -850,7 +853,7 @@ export const Appointments = () => {
             {
                 title: 'Vehículo',
                 rows: [
-                    { label: 'Placa', value: <PlateBadge plate={formData.plate} size="md" /> },
+                    { label: 'Placa', value: formData.sin_placa ? 'Auto nuevo sin placa (se asigna una provisional)' : <PlateBadge plate={formData.plate} size="md" /> },
                     { label: 'Marca', value: formData.brand },
                     { label: 'Modelo', value: formData.model },
                 ],
@@ -1253,11 +1256,21 @@ export const Appointments = () => {
                                     <Label>
                                         Placa * <span className="text-xs text-muted-foreground font-normal">(6 caracteres, solo letras y números)</span>
                                     </Label>
-                                    <PlateInput
-                                        value={formData.plate}
-                                        onChange={(plate) => setFormData(prev => ({ ...prev, plate }))}
-                                        testId="appointment-plate"
-                                    />
+                                    {!formData.sin_placa && (
+                                        <PlateInput
+                                            value={formData.plate}
+                                            onChange={(plate) => setFormData(prev => ({ ...prev, plate }))}
+                                            testId="appointment-plate"
+                                        />
+                                    )}
+                                    <label className="flex items-center gap-2 text-sm cursor-pointer w-fit" data-testid="sin-placa-check">
+                                        <input type="checkbox" className="w-4 h-4 accent-[hsl(var(--primary))]" checked={!!formData.sin_placa}
+                                            onChange={(e) => setFormData(prev => ({ ...prev, sin_placa: e.target.checked, plate: e.target.checked ? '' : prev.plate }))} />
+                                        Auto nuevo sin placa
+                                    </label>
+                                    {formData.sin_placa && (
+                                        <p className="text-xs text-muted-foreground">Se le asigna una placa provisional (SP0001…). Cuando tenga la placa real, se cambia desde la cita con "Poner placa".</p>
+                                    )}
                                 </div>
                                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                                     <div className="space-y-2 relative">
@@ -2158,6 +2171,25 @@ export const Appointments = () => {
                                                                             </span>
                                                                         )}
                                                                         <PlateBadge plate={order.plate} size="md" />
+                                                                        {order.sin_placa && (
+                                                                            <>
+                                                                                <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300" data-testid={`sin-placa-${order.id}`}>Auto nuevo · sin placa</span>
+                                                                                <button type="button" className="text-xs text-primary underline"
+                                                                                    onClick={async (e) => {
+                                                                                        e.stopPropagation();
+                                                                                        const plate = (window.prompt('Placa real del vehículo (6 letras y números):') || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+                                                                                        if (!plate) return;
+                                                                                        try {
+                                                                                            const { data } = await ordersAPI.setPlate(order.id, plate);
+                                                                                            toast.success(data.message);
+                                                                                            fetchOrders(selectedDate);
+                                                                                        } catch (err) {
+                                                                                            toast.error(err.response?.data?.detail || 'No se pudo poner la placa');
+                                                                                        }
+                                                                                    }}
+                                                                                    data-testid={`poner-placa-${order.id}`}>Poner placa</button>
+                                                                            </>
+                                                                        )}
                                                                         <PostventaBadge order={order} />
                                                                         <p className="font-medium truncate">{order.client_name}</p>
                                                                         <span className="text-xs text-muted-foreground font-mono flex items-center gap-1">
