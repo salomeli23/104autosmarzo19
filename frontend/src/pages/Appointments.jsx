@@ -45,6 +45,7 @@ export const Appointments = () => {
     const [loading, setLoading] = useState(true);
     const [selectedDate, setSelectedDate] = useState(new Date());
     const [dialogOpen, setDialogOpen] = useState(false);
+    const [leaveAsk, setLeaveAsk] = useState(false); // ¿salir de una cita sin terminar?
     // Lead de Callbell que se está agendando a mano (le faltaban datos)
     const [callbellLead, setCallbellLead] = useState(null);
     const [callbellRefresh, setCallbellRefresh] = useState(0);
@@ -454,6 +455,63 @@ export const Appointments = () => {
         }
     };
 
+    // ---- Borrador de la cita: se guarda mientras se digita y se recupera al volver a abrir Nueva Cita ----
+    const DRAFT_KEY = 'appointment_draft_v1';
+    const isDirty = !!(formData.client_name || formData.plate || formData.client_phone || formData.client_email
+        || selectedServices.length || postventaServices.length);
+    useEffect(() => {
+        if (!dialogOpen || callbellLead || !isDirty) return undefined;
+        const t = setTimeout(() => {
+            try {
+                localStorage.setItem(DRAFT_KEY, JSON.stringify({ formData, selectedServices, sunroof, postventaServices, savedAt: Date.now() }));
+            } catch { /* sin almacenamiento */ }
+        }, 400);
+        return () => clearTimeout(t);
+    }, [dialogOpen, callbellLead, isDirty, formData, selectedServices, sunroof, postventaServices]);
+    // Cerrar la pestaña o recargar con una cita a medias: el navegador pregunta
+    useEffect(() => {
+        if (!dialogOpen || !isDirty) return undefined;
+        const warn = (e) => { e.preventDefault(); e.returnValue = ''; };
+        window.addEventListener('beforeunload', warn);
+        return () => window.removeEventListener('beforeunload', warn);
+    }, [dialogOpen, isDirty]);
+    const clearDraft = () => { try { localStorage.removeItem(DRAFT_KEY); } catch { /* sin almacenamiento */ } };
+    const restoreDraft = () => {
+        let d = null;
+        try { d = JSON.parse(localStorage.getItem(DRAFT_KEY) || 'null'); } catch { d = null; }
+        if (!d || !d.formData) return;
+        setFormData(prev => ({ ...prev, ...d.formData, confirmation_pin: '', authorization_code: '', postventa_code: '' }));
+        setSelectedServices(d.selectedServices || []);
+        setSunroof(d.sunroof || { enabled: false, price: '' });
+        setPostventaServices(d.postventaServices || []);
+        toast.message('Recuperamos la cita que estabas agendando', {
+            description: d.formData.client_name || d.formData.plate || 'Sigue donde quedaste',
+            action: { label: 'Empezar de cero', onClick: () => { clearDraft(); resetForm(); } },
+        });
+    };
+    // Abrir y cerrar la ventana de Nueva Cita: al cerrar con datos digitados se pregunta
+    const handleDialogChange = (open) => {
+        if (open) {
+            setDialogOpen(true);
+            if (!callbellLead && !isDirty) restoreDraft();
+            return;
+        }
+        if (isDirty && !callbellLead) { setLeaveAsk(true); return; }
+        setDialogOpen(false);
+        setCallbellLead(null);
+    };
+    const leaveKeepingDraft = () => {
+        setLeaveAsk(false);
+        setDialogOpen(false);
+        toast.success('Guardamos lo que llevabas. Toca Nueva Cita para seguir donde quedaste');
+    };
+    const leaveDiscarding = () => {
+        setLeaveAsk(false);
+        clearDraft();
+        resetForm();
+        setDialogOpen(false);
+    };
+
     const resetForm = () => {
         setFormData({
             client_name: '',
@@ -755,6 +813,7 @@ export const Appointments = () => {
             fetchSlotsAvailability(selectedDate);
             if (isPvForm) fetchPvAvailability(selectedDate);
             resetForm();
+            clearDraft();
             if (callbellLead) { setCallbellLead(null); setCallbellRefresh(n => n + 1); }
         } catch (error) {
             setConfirmOpen(false);
@@ -907,6 +966,22 @@ export const Appointments = () => {
     return (
         <div className="space-y-6" data-testid="appointments-page">
             {/* QR Dialog */}
+            <Dialog open={leaveAsk} onOpenChange={(v) => !v && setLeaveAsk(false)}>
+                <DialogContent className="max-w-sm" data-testid="leave-appointment-dialog">
+                    <DialogHeader>
+                        <DialogTitle>¿Salir sin agendar?</DialogTitle>
+                        <DialogDescription>
+                            Tienes una cita a medias{formData.client_name ? ` de ${formData.client_name}` : ''}{formData.plate ? ` (${formData.plate})` : ''}. ¿Qué hacemos con lo que digitaste?
+                        </DialogDescription>
+                    </DialogHeader>
+                    <div className="flex flex-col gap-2">
+                        <Button onClick={leaveKeepingDraft} data-testid="leave-keep-draft">Guardar y salir</Button>
+                        <Button variant="outline" className="border-red-500/40 text-red-400" onClick={leaveDiscarding} data-testid="leave-discard">Descartar y salir</Button>
+                        <Button variant="ghost" onClick={() => setLeaveAsk(false)} data-testid="leave-continue">Seguir agendando</Button>
+                    </div>
+                </DialogContent>
+            </Dialog>
+
             <Dialog open={showQRDialog} onOpenChange={setShowQRDialog}>
                 <DialogContent className="max-w-md">
                     <DialogHeader>
@@ -1049,7 +1124,7 @@ export const Appointments = () => {
                     <h1 className="font-heading text-3xl md:text-4xl">Agendamiento</h1>
                     <p className="text-muted-foreground">Gestiona las citas del taller</p>
                 </div>
-                <Dialog open={dialogOpen} onOpenChange={(v) => { setDialogOpen(v); if (!v) setCallbellLead(null); }}>
+                <Dialog open={dialogOpen} onOpenChange={handleDialogChange}>
                     <DialogTrigger asChild>
                         <Button className="brand-glow touch-target" data-testid="new-appointment-btn">
                             <Plus className="w-4 h-4 mr-2" />
@@ -1426,20 +1501,7 @@ export const Appointments = () => {
                                                             prev, group, ids, s => s.serviceId,
                                                             o => ({ serviceId: o.id, serviceName: o.name, category: category.name, price: 0 }),
                                                         ))}
-                                                        renderPrice={(o) => (
-                                                            <div className="flex items-center gap-1">
-                                                                <span className="text-sm text-muted-foreground">$</span>
-                                                                <Input
-                                                                    type="number"
-                                                                    min="0"
-                                                                    value={selectedServices.find(s => s.serviceId === o.id)?.price || ''}
-                                                                    onChange={(e) => handleServicePriceChange(o.id, e.target.value)}
-                                                                    placeholder="Valor"
-                                                                    className="w-32 h-8 text-right"
-                                                                    data-testid={`price-${o.id}`}
-                                                                />
-                                                            </div>
-                                                        )}
+                                                        renderPrice={() => null /* el valor se escribe abajo, en Servicios seleccionados */}
                                                     />
                                                 )}
                                                 <div className="space-y-2 pt-2">
@@ -1468,19 +1530,7 @@ export const Appointments = () => {
                                                                         <ServiceCatalogLabel service={service} />
                                                                     </label>
                                                                     {isSelected && (
-                                                                        <div className="flex items-center gap-2">
-                                                                            <span className="text-sm text-muted-foreground">$</span>
-                                                                            <Input
-                                                                                type="number"
-                                                                                min="0"
-                                                                                value={selectedService?.price || ''}
-                                                                                onChange={(e) => handleServicePriceChange(service.id, e.target.value)}
-                                                                                placeholder="Valor"
-                                                                                className="w-32 h-8 text-right"
-                                                                                onClick={(e) => e.stopPropagation()}
-                                                                                data-testid={`price-${service.id}`}
-                                                                            />
-                                                                        </div>
+                                                                        <span className="text-xs text-primary shrink-0">Valor abajo ↓</span>
                                                                     )}
                                                                 </div>
                                                                 {isSelected && service.id === 'ppf_partes' && (
@@ -1628,7 +1678,7 @@ export const Appointments = () => {
                                 {/* Selected Services Summary */}
                                 {selectedServices.length > 0 && (
                                     <div className="p-4 rounded-lg bg-primary/10 border border-primary/30 space-y-3">
-                                        <p className="font-medium">Servicios seleccionados:</p>
+                                        <p className="font-medium">Servicios seleccionados <span className="text-xs font-normal text-muted-foreground">· escribe aquí el valor de cada uno</span></p>
                                         <div className="space-y-3">
                                             {selectedServices.map((svc) => (
                                                 <div key={svc.serviceId} className="text-sm">
@@ -1642,7 +1692,19 @@ export const Appointments = () => {
                                                             <span className="font-medium truncate">{svc.serviceName}{svc.film_label ? ` · ${svc.film_label}` : ''}{svc.ppf_parts?.length ? ` · ${svc.ppf_parts.length} parte(s)` : ''}</span>
                                                         </div>
                                                         <div className="flex items-center justify-between sm:justify-end gap-2 flex-shrink-0">
-                                                            <span className="font-mono text-base">{formatCurrency(svc.price)}</span>
+                                                            <div className="flex items-center gap-1">
+                                                                <span className="text-sm text-muted-foreground">$</span>
+                                                                <Input
+                                                                    type="number"
+                                                                    min="0"
+                                                                    inputMode="numeric"
+                                                                    value={svc.price || ''}
+                                                                    onChange={(e) => handleServicePriceChange(svc.serviceId, e.target.value)}
+                                                                    placeholder="Valor"
+                                                                    className={`w-36 h-9 text-right font-mono ${svc.price ? '' : 'border-amber-500/60'}`}
+                                                                    data-testid={`price-${svc.serviceId}`}
+                                                                />
+                                                            </div>
                                                             <Button
                                                                 type="button"
                                                                 variant="ghost"
