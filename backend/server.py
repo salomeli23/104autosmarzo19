@@ -85,6 +85,7 @@ class UserRole(str, Enum):
     SEGURIDAD = "seguridad"  # Jefe de seguridad: recibe el certificado de salida y controla la portería
     LIQUIDACIONES = "liquidaciones"  # Coordinador de liquidaciones: aprueba y paga los cobros de los técnicos
     GERENCIA = "gerencia"  # Gerencia: revisa todos los pagos y confirma los comprobantes
+    SUBADMIN = "subadmin"  # Administrador operativo: como el administrador, menos usuarios, seguridad e integraciones
 
 class ServiceType(str, Enum):
     POLARIZADO = "polarizado"
@@ -196,9 +197,14 @@ async def get_current_user(credentials: HTTPAuthorizationCredentials = Depends(s
         raise HTTPException(status_code=403, detail=SESSION_PIN_REQUIRED)
     return user
 
-def require_roles(allowed_roles: List[UserRole]):
+def require_roles(allowed_roles: List[UserRole], strict: bool = False):
+    """strict=True: solo esos roles. Si no, donde entra el administrador también entra el administrador operativo."""
+    allowed = {r.value for r in allowed_roles}
+    if not strict and UserRole.ADMIN.value in allowed:
+        allowed.add(UserRole.SUBADMIN.value)
+
     async def role_checker(current_user: dict = Depends(get_current_user)):
-        if current_user["role"] not in [r.value for r in allowed_roles]:
+        if current_user["role"] not in allowed:
             raise HTTPException(status_code=403, detail="Acceso denegado")
         return current_user
     return role_checker
@@ -888,7 +894,7 @@ async def pin_login(data: PinLogin, request: Request):
 
 
 @api_router.put("/users/{user_id}/pin")
-async def set_user_pin(user_id: str, data: PinUpdate, current_user: dict = Depends(require_roles([UserRole.ADMIN]))):
+async def set_user_pin(user_id: str, data: PinUpdate, current_user: dict = Depends(require_roles([UserRole.ADMIN], strict=True))):
     """Asigna o cambia el ID de entrada y el PIN de un técnico (o quita el acceso con PIN)."""
     user = await db.users.find_one({"id": user_id}, {"_id": 0, "role": 1, "name": 1, "entry_id": 1})
     if not user:
@@ -922,7 +928,7 @@ class BulkTechnicians(BaseModel):
 
 
 @api_router.post("/users/technicians/bulk")
-async def bulk_technicians(data: BulkTechnicians, current_user: dict = Depends(require_roles([UserRole.ADMIN]))):
+async def bulk_technicians(data: BulkTechnicians, current_user: dict = Depends(require_roles([UserRole.ADMIN], strict=True))):
     """Crea varios técnicos con ID de entrada y PIN en un paso. Si ya existe un técnico con ese nombre,
     solo se le asignan el ID y el PIN. Los correos y contraseñas internas se generan solos."""
     import secrets as _secrets
@@ -992,7 +998,7 @@ async def sms_status(current_user: dict = Depends(require_roles([UserRole.ADMIN]
 
 @api_router.post("/users/{user_id}/send-access-sms")
 async def send_access_sms(user_id: str, data: AccessSms, request: Request,
-                          current_user: dict = Depends(require_roles([UserRole.ADMIN]))):
+                          current_user: dict = Depends(require_roles([UserRole.ADMIN], strict=True))):
     """Envía por SMS al celular del usuario sus datos de acceso. El PIN o la contraseña solo se envían
     si coinciden con los guardados, para no mandar datos equivocados."""
     if not sms.configured():
@@ -1059,7 +1065,7 @@ async def _login_taken(value: str, exclude_id: Optional[str] = None) -> bool:
 
 
 @api_router.post("/auth/register", response_model=TokenResponse)
-async def register(user_data: UserCreate, current_user: dict = Depends(require_roles([UserRole.ADMIN]))):
+async def register(user_data: UserCreate, current_user: dict = Depends(require_roles([UserRole.ADMIN], strict=True))):
     username = _clean_username(user_data.username)
     email = str(user_data.email).strip().lower() if user_data.email else None
     if not email and not username:
@@ -1236,7 +1242,7 @@ class DeleteUserPinUpdate(BaseModel):
 
 
 @api_router.get("/settings/delete-user-pin")
-async def get_delete_user_pin_status(current_user: dict = Depends(require_roles([UserRole.ADMIN]))):
+async def get_delete_user_pin_status(current_user: dict = Depends(require_roles([UserRole.ADMIN], strict=True))):
     """Si el PIN para borrar usuarios está configurado. El PIN no se muestra."""
     doc = await db.settings.find_one({"key": DELETE_USER_PIN_KEY}, {"_id": 0, "value_hash": 1, "updated_at": 1, "updated_by_name": 1})
     return {"configured": bool((doc or {}).get("value_hash")), "updated_at": (doc or {}).get("updated_at"),
@@ -1244,7 +1250,7 @@ async def get_delete_user_pin_status(current_user: dict = Depends(require_roles(
 
 
 @api_router.put("/settings/delete-user-pin")
-async def update_delete_user_pin(data: DeleteUserPinUpdate, current_user: dict = Depends(require_roles([UserRole.ADMIN]))):
+async def update_delete_user_pin(data: DeleteUserPinUpdate, current_user: dict = Depends(require_roles([UserRole.ADMIN], strict=True))):
     """Crea o cambia el PIN para borrar usuarios (4 a 10 dígitos). Se guarda cifrado."""
     pin = (data.pin or "").strip()
     if not pin.isdigit() or not 4 <= len(pin) <= 10:
@@ -1276,7 +1282,7 @@ async def _verify_delete_user_pin(pin: str):
 
 
 @api_router.post("/users/{user_id}/delete")
-async def delete_user(user_id: str, data: DeleteUserRequest, current_user: dict = Depends(require_roles([UserRole.ADMIN]))):
+async def delete_user(user_id: str, data: DeleteUserRequest, current_user: dict = Depends(require_roles([UserRole.ADMIN], strict=True))):
     """Borra un usuario con el PIN de borrado. Las órdenes conservan su nombre; queda copia en deleted_users.
     No deja borrarse a sí mismo, al último administrador ni a un técnico con servicios activos (sin contar pruebas)."""
     user = await db.users.find_one({"id": user_id}, {"_id": 0})
@@ -1742,7 +1748,7 @@ class UserRoleUpdate(BaseModel):
 
 
 @api_router.put("/users/{user_id}/role")
-async def update_user_role(user_id: str, data: UserRoleUpdate, current_user: dict = Depends(require_roles([UserRole.ADMIN]))):
+async def update_user_role(user_id: str, data: UserRoleUpdate, current_user: dict = Depends(require_roles([UserRole.ADMIN], strict=True))):
     if user_id == current_user["id"]:
         raise HTTPException(status_code=400, detail="No puedes cambiar tu propio rol")
     res = await db.users.update_one({"id": user_id}, {"$set": {"role": data.role.value}})
@@ -1752,7 +1758,7 @@ async def update_user_role(user_id: str, data: UserRoleUpdate, current_user: dic
 
 
 @api_router.post("/users/{user_id}/reset-pin")
-async def reset_user_pin(user_id: str, current_user: dict = Depends(require_roles([UserRole.ADMIN]))):
+async def reset_user_pin(user_id: str, current_user: dict = Depends(require_roles([UserRole.ADMIN], strict=True))):
     """El administrador borra el PIN de un usuario que lo olvidó: al entrar de nuevo, la app le pide crear uno."""
     user = await db.users.find_one({"id": user_id}, {"_id": 0, "id": 1, "name": 1, "role": 1})
     if not user:
@@ -1770,7 +1776,7 @@ class UserProfileUpdate(BaseModel):
 
 
 @api_router.put("/users/{user_id}/profile")
-async def update_user_profile(user_id: str, data: UserProfileUpdate, current_user: dict = Depends(require_roles([UserRole.ADMIN]))):
+async def update_user_profile(user_id: str, data: UserProfileUpdate, current_user: dict = Depends(require_roles([UserRole.ADMIN], strict=True))):
     """El administrador corrige el nombre y el nombre de usuario de una cuenta."""
     user = await db.users.find_one({"id": user_id}, {"_id": 0, "id": 1, "email": 1, "username": 1})
     if not user:
@@ -1795,7 +1801,7 @@ class UserPasswordReset(BaseModel):
 
 
 @api_router.put("/users/{user_id}/password")
-async def reset_user_password(user_id: str, data: UserPasswordReset, current_user: dict = Depends(require_roles([UserRole.ADMIN]))):
+async def reset_user_password(user_id: str, data: UserPasswordReset, current_user: dict = Depends(require_roles([UserRole.ADMIN], strict=True))):
     """El admin pone una nueva contraseña a un usuario (p. ej. cuando la olvida)."""
     pwd = data.new_password or ""
     if len(pwd) < 6:
@@ -1817,7 +1823,7 @@ class UserRolesUpdate(BaseModel):
     tecnico_roles: List[str] = []  # ['lavado','ceramico','polarizado','ppf','accesorios','latoneria_pintura','detailing']
 
 @api_router.put("/users/{user_id}/tecnico-roles")
-async def update_user_tecnico_roles(user_id: str, data: UserRolesUpdate, current_user: dict = Depends(require_roles([UserRole.ADMIN]))):
+async def update_user_tecnico_roles(user_id: str, data: UserRolesUpdate, current_user: dict = Depends(require_roles([UserRole.ADMIN], strict=True))):
     roles = [r.strip() for r in data.tecnico_roles if r.strip()]
     res = await db.users.update_one({"id": user_id}, {"$set": {"tecnico_roles": roles}})
     if res.matched_count == 0:
@@ -1867,7 +1873,7 @@ class UserSedeUpdate(BaseModel):
     sede_id: Optional[str] = None
 
 @api_router.put("/users/{user_id}/sede")
-async def update_user_sede(user_id: str, data: UserSedeUpdate, current_user: dict = Depends(require_roles([UserRole.ADMIN]))):
+async def update_user_sede(user_id: str, data: UserSedeUpdate, current_user: dict = Depends(require_roles([UserRole.ADMIN], strict=True))):
     sede_name = None
     if data.sede_id:
         sede = await db.sedes.find_one({"id": data.sede_id}, {"_id": 0})
@@ -3929,14 +3935,14 @@ class BookingPinUpdate(BaseModel):
     pin: str
 
 @api_router.get("/settings/booking-pin")
-async def get_booking_pin(current_user: dict = Depends(require_roles([UserRole.ADMIN]))):
+async def get_booking_pin(current_user: dict = Depends(require_roles([UserRole.ADMIN], strict=True))):
     """Get the current booking confirmation PIN (admin only)."""
     settings = await db.settings.find_one({"key": "booking_pin"}, {"_id": 0})
     pin = (settings or {}).get("value", "00000")
     return {"pin": pin}
 
 @api_router.put("/settings/booking-pin")
-async def update_booking_pin(data: BookingPinUpdate, current_user: dict = Depends(require_roles([UserRole.ADMIN]))):
+async def update_booking_pin(data: BookingPinUpdate, current_user: dict = Depends(require_roles([UserRole.ADMIN], strict=True))):
     """Update the booking confirmation PIN (admin only)."""
     pin = (data.pin or "").strip()
     if not pin or len(pin) < 4 or len(pin) > 10 or not pin.isdigit():
@@ -3951,14 +3957,14 @@ async def update_booking_pin(data: BookingPinUpdate, current_user: dict = Depend
 
 
 @api_router.get("/settings/completion-pin")
-async def get_completion_pin(current_user: dict = Depends(require_roles([UserRole.ADMIN]))):
+async def get_completion_pin(current_user: dict = Depends(require_roles([UserRole.ADMIN], strict=True))):
     """Get the service completion PIN (admin only)."""
     settings = await db.settings.find_one({"key": "completion_pin"}, {"_id": 0})
     pin = (settings or {}).get("value", "11111")
     return {"pin": pin}
 
 @api_router.put("/settings/completion-pin")
-async def update_completion_pin(data: BookingPinUpdate, current_user: dict = Depends(require_roles([UserRole.ADMIN]))):
+async def update_completion_pin(data: BookingPinUpdate, current_user: dict = Depends(require_roles([UserRole.ADMIN], strict=True))):
     """Update the service completion PIN (admin only)."""
     pin = (data.pin or "").strip()
     if not pin or len(pin) < 4 or len(pin) > 10 or not pin.isdigit():
@@ -3977,7 +3983,7 @@ COORD_PIN_LOCK_MINUTES = 5
 
 
 @api_router.get("/settings/coordinator-pin")
-async def get_coordinator_pin_status(current_user: dict = Depends(require_roles([UserRole.ADMIN, UserRole.COORDINADOR]))):
+async def get_coordinator_pin_status(current_user: dict = Depends(require_roles([UserRole.ADMIN, UserRole.COORDINADOR], strict=True))):
     """Si el PIN de coordinador (aprueba cortes adicionales de PPF) está configurado. El PIN no se muestra."""
     doc = await db.settings.find_one({"key": COORD_PIN_KEY}, {"_id": 0, "value_hash": 1, "updated_at": 1, "updated_by_name": 1})
     return {"configured": bool((doc or {}).get("value_hash")), "updated_at": (doc or {}).get("updated_at"),
@@ -3985,7 +3991,7 @@ async def get_coordinator_pin_status(current_user: dict = Depends(require_roles(
 
 
 @api_router.put("/settings/coordinator-pin")
-async def update_coordinator_pin(data: BookingPinUpdate, current_user: dict = Depends(require_roles([UserRole.ADMIN, UserRole.COORDINADOR]))):
+async def update_coordinator_pin(data: BookingPinUpdate, current_user: dict = Depends(require_roles([UserRole.ADMIN, UserRole.COORDINADOR], strict=True))):
     """Cambia el PIN de coordinador (4 a 10 dígitos). Se guarda cifrado."""
     pin = (data.pin or "").strip()
     if not pin.isdigit() or not 4 <= len(pin) <= 10:
@@ -4307,7 +4313,7 @@ class CallbellConfigUpdate(BaseModel):
 
 
 @api_router.get("/integrations/callbell/status")
-async def callbell_status(current_user: dict = Depends(require_roles([UserRole.ADMIN]))):
+async def callbell_status(current_user: dict = Depends(require_roles([UserRole.ADMIN], strict=True))):
     cfg = await _callbell_config()
     if callbell.api_token():
         try:
@@ -4324,7 +4330,7 @@ async def callbell_status(current_user: dict = Depends(require_roles([UserRole.A
 
 
 @api_router.put("/integrations/callbell/config")
-async def callbell_update_config(data: CallbellConfigUpdate, current_user: dict = Depends(require_roles([UserRole.ADMIN]))):
+async def callbell_update_config(data: CallbellConfigUpdate, current_user: dict = Depends(require_roles([UserRole.ADMIN], strict=True))):
     upd: Dict[str, Any] = {"key": CALLBELL_CONFIG_KEY, "updated_at": datetime.now(timezone.utc).isoformat()}
     if data.tag is not None:
         upd["tag"] = data.tag.strip()[:80]
@@ -4338,7 +4344,7 @@ async def callbell_update_config(data: CallbellConfigUpdate, current_user: dict 
 
 
 @api_router.get("/integrations/callbell/teams")
-async def callbell_teams(current_user: dict = Depends(require_roles([UserRole.ADMIN]))):
+async def callbell_teams(current_user: dict = Depends(require_roles([UserRole.ADMIN], strict=True))):
     """Equipos de Callbell, para elegir de cuál se toman los leads."""
     if not callbell.api_token():
         raise HTTPException(status_code=400, detail="Falta CALLBELL_API_TOKEN en las variables del servidor")
@@ -4349,7 +4355,7 @@ async def callbell_teams(current_user: dict = Depends(require_roles([UserRole.AD
 
 
 @api_router.get("/integrations/callbell/fields")
-async def callbell_field_names(current_user: dict = Depends(require_roles([UserRole.ADMIN]))):
+async def callbell_field_names(current_user: dict = Depends(require_roles([UserRole.ADMIN], strict=True))):
     """Nombres de los campos personalizados que traen los leads con la etiqueta (para configurar cuál es cuál)."""
     if not callbell.api_token():
         raise HTTPException(status_code=400, detail="Falta CALLBELL_API_TOKEN en las variables del servidor")
@@ -4475,7 +4481,7 @@ async def _callbell_agent_rows() -> List[dict]:
 
 
 @api_router.get("/integrations/callbell/agents")
-async def callbell_agents(current_user: dict = Depends(require_roles([UserRole.ADMIN]))):
+async def callbell_agents(current_user: dict = Depends(require_roles([UserRole.ADMIN], strict=True))):
     """Asesores de Callbell y si ya tienen cuenta de asesor en la app (los que no, hay que crearlos)."""
     return await _callbell_agent_rows()
 
@@ -4489,7 +4495,7 @@ def _temp_password() -> str:
 
 
 @api_router.post("/integrations/callbell/agents/create-missing")
-async def callbell_create_missing_agents(current_user: dict = Depends(require_roles([UserRole.ADMIN]))):
+async def callbell_create_missing_agents(current_user: dict = Depends(require_roles([UserRole.ADMIN], strict=True))):
     """Crea la cuenta de asesor de cada asesor de Callbell que no tiene: usuario = su correo de Callbell,
     contraseña temporal que solo ve el administrador (una vez) y que el asesor cambia al entrar."""
     created = []
@@ -4516,7 +4522,7 @@ class CallbellAgentAccount(BaseModel):
 
 
 @api_router.post("/integrations/callbell/agents/account")
-async def callbell_agent_account(data: CallbellAgentAccount, current_user: dict = Depends(require_roles([UserRole.ADMIN]))):
+async def callbell_agent_account(data: CallbellAgentAccount, current_user: dict = Depends(require_roles([UserRole.ADMIN], strict=True))):
     """Crea la cuenta de asesor de un asesor de Callbell (con su mismo correo) o la vincula a una que ya existe,
     y le pasa sus leads."""
     email = (data.email or "").strip().lower()
@@ -4552,7 +4558,7 @@ class CallbellAdvisorEmails(BaseModel):
 
 
 @api_router.get("/integrations/callbell/advisors")
-async def callbell_advisors(current_user: dict = Depends(require_roles([UserRole.ADMIN]))):
+async def callbell_advisors(current_user: dict = Depends(require_roles([UserRole.ADMIN], strict=True))):
     users = await db.users.find({"role": UserRole.ASESOR.value, "is_active": {"$ne": False}},
                                 {"_id": 0, "id": 1, "name": 1, "email": 1, "callbell_email": 1}).sort("name", 1).to_list(200)
     for u in users:
@@ -4561,7 +4567,7 @@ async def callbell_advisors(current_user: dict = Depends(require_roles([UserRole
 
 
 @api_router.put("/integrations/callbell/advisors")
-async def callbell_set_advisors(data: CallbellAdvisorEmails, current_user: dict = Depends(require_roles([UserRole.ADMIN]))):
+async def callbell_set_advisors(data: CallbellAdvisorEmails, current_user: dict = Depends(require_roles([UserRole.ADMIN], strict=True))):
     for user_id, email in data.emails.items():
         email = (email or "").strip().lower()
         if email and not re.match(r"[^@\s]+@[^@\s]+\.[^@\s]+$", email):
@@ -7072,7 +7078,7 @@ async def _check_payment_confirm_pin(pin: Optional[str], user_id: str):
 
 
 @api_router.put("/settings/payment-confirm-pin")
-async def update_payment_confirm_pin(data: BookingPinUpdate, current_user: dict = Depends(require_roles([UserRole.ADMIN, UserRole.GERENCIA]))):
+async def update_payment_confirm_pin(data: BookingPinUpdate, current_user: dict = Depends(require_roles([UserRole.ADMIN, UserRole.GERENCIA], strict=True))):
     """Cambia el PIN para confirmar pagos (4 a 10 dígitos). Se guarda cifrado."""
     pin = (data.pin or "").strip()
     if not pin.isdigit() or not 4 <= len(pin) <= 10:
@@ -9692,7 +9698,7 @@ async def send_ingreso_receipt(
 # SEED de orden de prueba para probar Pagos / Facturación / Salida
 # ============================================================
 @api_router.post("/seed/test-orders")
-async def seed_test_orders(current_user: dict = Depends(require_roles([UserRole.ADMIN]))):
+async def seed_test_orders(current_user: dict = Depends(require_roles([UserRole.ADMIN], strict=True))):
     """Crea unas órdenes de prueba en distintos estados para poblar Pagos, Facturación y Salida."""
     now = datetime.now(timezone.utc).isoformat()
     samples = [
@@ -9800,7 +9806,7 @@ async def list_car_averages(current_user: dict = Depends(get_current_user)):
 
 
 @api_router.post("/seed/cutting-catalog")
-async def seed_cutting_catalog(current_user: dict = Depends(require_roles([UserRole.ADMIN]))):
+async def seed_cutting_catalog(current_user: dict = Depends(require_roles([UserRole.ADMIN], strict=True))):
     """Carga los rollos del xlsx al inventario. Skip si ya existe por nombre (case-insensitive)."""
     existing = await db.inventory.find({}, {"_id": 0, "name": 1}).to_list(2000)
     existing_names = {(i.get("name") or "").strip().lower() for i in existing}

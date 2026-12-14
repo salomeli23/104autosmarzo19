@@ -41,13 +41,13 @@ import { SessionPinGate } from './components/SessionPinGate';
 import { installFriendlyLoadErrors } from './lib/friendlyErrors';
 
 import { AlertasRollos } from './pages/AlertasRollos';
-import { homeFor } from './lib/utils';
+import { homeFor, roleAllowed } from './lib/utils';
 import './App.css';
 
 // Avisos amables cuando una pantalla no puede cargar sus datos
 installFriendlyLoadErrors();
 
-const ProtectedRoute = ({ children, allowedRoles, excludeRoles }) => {
+const ProtectedRoute = ({ children, allowedRoles, excludeRoles, adminOnly = false }) => {
     const { user, loading, isAuthenticated } = useAuth();
 
     if (loading) {
@@ -67,7 +67,7 @@ const ProtectedRoute = ({ children, allowedRoles, excludeRoles }) => {
         return <SessionPinGate />;
     }
 
-    if ((allowedRoles && !allowedRoles.includes(user?.role)) || excludeRoles?.includes(user?.role)) {
+    if ((allowedRoles && !roleAllowed(user?.role, allowedRoles, adminOnly)) || excludeRoles?.includes(user?.role)) {
         return <Navigate to={homeFor(user?.role)} replace />;
     }
 
@@ -202,7 +202,7 @@ function AppRoutes() {
             <Route 
                 path="/settings" 
                 element={
-                    <ProtectedRoute allowedRoles={['admin']}>
+                    <ProtectedRoute allowedRoles={['admin']} adminOnly>
                         <Settings />
                     </ProtectedRoute>
                 } 

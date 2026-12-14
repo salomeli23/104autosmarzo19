@@ -7,7 +7,7 @@ import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { useTheme } from '../context/ThemeContext';
 import { alertsAPI } from '../lib/api';
-import { cn, ROLE_LABELS } from '../lib/utils';
+import { cn, ROLE_LABELS, roleAllowed } from '../lib/utils';
 import { Button } from './ui/button';
 import { Badge } from './ui/badge';
 import { Sheet, SheetContent, SheetTrigger } from './ui/sheet';
@@ -146,8 +146,9 @@ export const Layout = ({ children }) => {
 
     // Submenús: los hijos van debajo del padre; si el rol solo ve el hijo, el padre queda como título sin enlace
     const filteredNavItems = user?.role === 'coordinador' ? COORDINATOR_FLOW : navItems.flatMap(item => {
-        const kids = (item.children || []).filter(c => c.roles.includes(user?.role)).map(c => ({ ...c, sub: true }));
-        if (item.roles.includes(user?.role)) return [item, ...kids];
+        const allowed = (it) => roleAllowed(user?.role, it.roles, it.path === '/settings');
+        const kids = (item.children || []).filter(allowed).map(c => ({ ...c, sub: true }));
+        if (allowed(item)) return [item, ...kids];
         return kids.length ? [{ ...item, header: true }, ...kids] : [];
     });
 

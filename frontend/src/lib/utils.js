@@ -127,7 +127,13 @@ export const ROLE_LABELS = {
     seguridad: 'Jefe de Seguridad',
     liquidaciones: 'Coordinador de Liquidaciones',
     gerencia: 'Gerencia',
+    subadmin: 'Administrador operativo',
 };
+
+/** ¿El rol puede entrar donde se permiten estos roles? El administrador operativo entra donde entra el administrador,
+ * menos lo marcado como solo del administrador (Configuración: usuarios, PIN e integraciones). */
+export const roleAllowed = (role, roles, adminOnly = false) =>
+    !!roles && (roles.includes(role) || (!adminOnly && role === 'subadmin' && roles.includes('admin')));
 
 // Sistema de franjas horarias con cupos
 // Lunes-Viernes: 8:30 AM - 6:00 PM (registro hasta 4:00 PM)

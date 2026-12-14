@@ -113,7 +113,9 @@ export const AuthProvider = ({ children }) => {
         unlock,
         logout,
         isAuthenticated: !!user,
-        isAdmin: user?.role === 'admin',
+        // El administrador operativo usa las mismas funciones del día a día (no Configuración)
+        isAdmin: ['admin', 'subadmin'].includes(user?.role),
+        isMainAdmin: user?.role === 'admin',
         isAsesor: user?.role === 'asesor',
         isTecnico: user?.role === 'tecnico',
     };
