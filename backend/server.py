@@ -2669,7 +2669,7 @@ def validate_checkin_time(order_date: str, scheduled_time: str):
     return True, None, None, scheduled_time
 
 @api_router.post("/orders/checkin")
-async def checkin_order(data: CheckInRequest, current_user: dict = Depends(require_roles([UserRole.ADMIN, UserRole.ASESOR]))):
+async def checkin_order(data: CheckInRequest, current_user: dict = Depends(require_roles([UserRole.ADMIN, UserRole.ASESOR, UserRole.COORDINADOR]))):
     """Check-in with QR code, order code or plate - validates scheduled time"""
     query_value = data.order_code.strip().upper()
     # Sin espacios, guiones ni puntos: "ABC 123" / "abc-123" encuentran la placa ABC123
@@ -2747,7 +2747,7 @@ async def checkin_order(data: CheckInRequest, current_user: dict = Depends(requi
     return OrderResponse(**order)
 
 @api_router.post("/orders/ingreso-approval")
-async def approve_ingreso(data: IngresoApproval, current_user: dict = Depends(require_roles([UserRole.ADMIN, UserRole.ASESOR]))):
+async def approve_ingreso(data: IngresoApproval, current_user: dict = Depends(require_roles([UserRole.ADMIN, UserRole.ASESOR, UserRole.COORDINADOR]))):
     """Step 2: Approve ingreso with signature, cedula and photo - Status: INGRESADO"""
     order = await db.orders.find_one({"id": data.order_id}, {"_id": 0})
     if not order:
@@ -2972,7 +2972,7 @@ async def get_signed_order_pdf(order_id: str, current_user: dict = Depends(get_c
 
 # Step 3: Inspection 360
 @api_router.post("/orders/inspection")
-async def save_inspection(data: InspectionData, current_user: dict = Depends(require_roles([UserRole.ADMIN, UserRole.ASESOR]))):
+async def save_inspection(data: InspectionData, current_user: dict = Depends(require_roles([UserRole.ADMIN, UserRole.ASESOR, UserRole.COORDINADOR]))):
     """Step 3: Save inspection data - Status: EN_REVISION"""
     order = await db.orders.find_one({"id": data.order_id}, {"_id": 0})
     if not order:
@@ -3020,7 +3020,7 @@ MAX_INSPECTION_VIDEO_BYTES = 15 * 1024 * 1024
 async def upload_inspection_video(
     order_id: str,
     file: UploadFile = File(...),
-    current_user: dict = Depends(require_roles([UserRole.ADMIN, UserRole.ASESOR])),
+    current_user: dict = Depends(require_roles([UserRole.ADMIN, UserRole.ASESOR, UserRole.COORDINADOR])),
 ):
     order = await db.orders.find_one({"id": order_id}, {"_id": 0, "id": 1})
     if not order:

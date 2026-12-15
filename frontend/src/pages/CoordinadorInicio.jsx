@@ -6,8 +6,7 @@ import { Card, CardContent } from '../components/ui/card';
 import { Button } from '../components/ui/button';
 import {
     Calendar, Bot, UserPlus, Scissors, Wrench, Play, BadgeCheck, ShieldCheck, LogOut as LogOutIcon, CheckCircle2,
-    RefreshCw, Clock, Star, ChevronRight, LayoutDashboard,
-} from 'lucide-react';
+    RefreshCw, Clock, Star, ChevronRight, LayoutDashboard, QrCode } from 'lucide-react';
 
 const CACHE_KEY = 'coord_summary_v1';
 const readCache = () => { try { return JSON.parse(localStorage.getItem(CACHE_KEY) || 'null'); } catch { return null; } };
@@ -23,16 +22,18 @@ const waitingFor = (iso) => {
 // Pasos del flujo del coordinador con su conteo (mismo orden que el menú)
 const STEPS = [
     { step: 1, to: '/appointments', label: 'Agendamiento', icon: Calendar, tone: 'text-sky-400',
-        main: c => c.por_ingresar_hoy, sub: c => `${c.citas_hoy} cita(s) hoy · ${c.clientes_bot} del bot por ingresar`, mainLabel: 'por llegar hoy' },
-    { step: 2, to: '/auto-asignar', label: 'Autos por asignar', icon: UserPlus, tone: 'text-indigo-400', alert: c => c.por_asignar > 0,
+        main: c => c.citas_hoy, sub: c => `Nueva Cita para cualquier cliente · ${c.clientes_bot} del bot por ingresar`, mainLabel: 'cita(s) hoy' },
+    { step: 2, to: '/checkin', label: 'Check-in / Ingreso', icon: QrCode, tone: 'text-violet-400',
+        main: c => c.por_ingresar_hoy, sub: () => 'Recibe el vehículo y haz su inspección', mainLabel: 'por llegar hoy' },
+    { step: 3, to: '/auto-asignar', label: 'Autos por asignar', icon: UserPlus, tone: 'text-indigo-400', alert: c => c.por_asignar > 0,
         main: c => c.por_asignar, sub: c => `${c.en_corte} en corte · ${c.por_instalar} por instalar · ${c.en_instalacion} instalando`, mainLabel: 'sin técnico' },
-    { step: 3, to: '/aprobacion-cortes', label: 'Aprobación de cortes', icon: ShieldCheck, tone: 'text-amber-400', alert: c => c.ppf_por_aprobar > 0,
+    { step: 4, to: '/aprobacion-cortes', label: 'Aprobación de cortes', icon: ShieldCheck, tone: 'text-amber-400', alert: c => c.ppf_por_aprobar > 0,
         main: c => c.ppf_por_aprobar, sub: () => 'Cortes de PPF esperando tu aprobación', mainLabel: 'por aprobar' },
-    { step: 4, to: '/priorizar', label: 'Priorizar', icon: Star, tone: 'text-yellow-400',
+    { step: 5, to: '/priorizar', label: 'Priorizar', icon: Star, tone: 'text-yellow-400',
         main: c => c.por_instalar + c.en_corte, sub: () => 'Vehículos en la cola de los técnicos', mainLabel: 'en cola' },
-    { step: 5, to: '/service-orders', label: 'Actualizar órdenes', icon: Wrench, tone: 'text-cyan-400',
+    { step: 6, to: '/service-orders', label: 'Actualizar órdenes', icon: Wrench, tone: 'text-cyan-400',
         main: c => c.en_calidad, sub: () => 'En control de calidad', mainLabel: 'en calidad' },
-    { step: 6, to: '/autos-salida', label: 'Listos para entrega', icon: LogOutIcon, tone: 'text-emerald-400',
+    { step: 7, to: '/autos-salida', label: 'Listos para entrega', icon: LogOutIcon, tone: 'text-emerald-400',
         main: c => c.listos_entrega, sub: c => `${c.entregados_hoy} entregado(s) hoy`, mainLabel: 'por entregar' },
 ];
 

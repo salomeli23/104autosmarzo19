@@ -99,6 +99,7 @@ const navItems = [
 // El coordinador solo ve su flujo de trabajo, en orden: cada opción es un paso del proceso
 const COORDINATOR_FLOW = [
     { path: '/appointments', label: 'Agendamiento', short: 'Agenda', icon: Calendar },
+    { path: '/checkin', label: 'Check-in / Ingreso', short: 'Check-in', icon: QrCode },
     { path: '/auto-asignar', label: 'Autos por asignar', short: 'Asignar', icon: UserPlus },
     { path: '/aprobacion-cortes', label: 'Aprobación de cortes', short: 'Aprobar', icon: ShieldCheck },
     { path: '/priorizar', label: 'Priorizar', short: 'Priorizar', icon: ListOrdered },

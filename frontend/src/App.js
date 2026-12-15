@@ -122,7 +122,7 @@ function AppRoutes() {
             <Route 
                 path="/checkin" 
                 element={
-                    <ProtectedRoute allowedRoles={['admin', 'asesor']}>
+                    <ProtectedRoute allowedRoles={['admin', 'asesor', 'coordinador']}>
                         <CheckIn />
                     </ProtectedRoute>
                 } 
