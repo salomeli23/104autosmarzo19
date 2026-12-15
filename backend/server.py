@@ -2049,6 +2049,7 @@ async def create_order(order: OrderCreate, current_user: dict = Depends(require_
             "updated_at": datetime.now(timezone.utc).isoformat()}})
         await db.orders.update_one({"id": order_id}, {"$set": {
             "source": "callbell", "callbell_uuid": order.callbell_uuid,
+            "advisor_id": lead_doc.get("advisor_id") or current_user["id"],
             "callbell_attended_by": lead_doc.get("attended_by_name"), "callbell_assigned_name": lead_doc.get("assigned_name")}})
     
     # Incrementar contador de uso del código de descuento
@@ -2062,6 +2063,18 @@ async def create_order(order: OrderCreate, current_user: dict = Depends(require_
             logger.warning(f"[discount] no se pudo incrementar uso de {disc_doc.get('code')}: {_e}")
     
     return OrderResponse(**{k: v for k, v in order_doc.items() if k != "_id"})
+
+async def _advisor_orders_filter(user: dict) -> Optional[dict]:
+    """Un asesor solo ve sus propias citas: las que agendó él o las de sus clientes del bot de Callbell.
+    Administradores, coordinadores y demás roles ven todas (devuelve None)."""
+    if user.get("role") != UserRole.ASESOR.value:
+        return None
+    uuids = [l["uuid"] async for l in db.callbell_leads.find({"advisor_id": user["id"]}, {"_id": 0, "uuid": 1}) if l.get("uuid")]
+    conds: List[dict] = [{"created_by": user["id"]}, {"advisor_id": user["id"]}]
+    if uuids:
+        conds.append({"callbell_uuid": {"$in": uuids}})
+    return {"$or": conds}
+
 
 @api_router.get("/orders", response_model=List[OrderResponse])
 async def get_orders(status: Optional[str] = None, date: Optional[str] = None, current_user: dict = Depends(get_current_user)):  # noqa: F811
@@ -2079,6 +2092,9 @@ async def get_orders(status: Optional[str] = None, date: Optional[str] = None, c
             {"assigned_technicians.id": current_user["id"]},
             {"route_slots.technician_id": current_user["id"]},
         ]
+    own = await _advisor_orders_filter(current_user)
+    if own:
+        query = {"$and": [query, own]} if query else own
     
     orders = await db.orders.find(query, {"_id": 0}).sort("created_at", -1).to_list(1000)
     return [OrderResponse(**o) for o in orders]
@@ -2240,6 +2256,9 @@ async def list_appointment_notifications(
                         {"client_phone": rx}, {"client_email": rx}]
     else:
         query["date"] = {"$gte": get_colombia_time().strftime("%Y-%m-%d")}
+    own = await _advisor_orders_filter(current_user)
+    if own:
+        query = {"$and": [query, own]}
     fields = {"_id": 0, "id": 1, "order_code": 1, "plate": 1, "brand": 1, "model": 1, "client_name": 1,
               "client_phone": 1, "client_email": 1, "date": 1, "scheduled_time": 1, "time_slot": 1,
               "status": 1, "is_postventa": 1, "notifications_log": 1,
