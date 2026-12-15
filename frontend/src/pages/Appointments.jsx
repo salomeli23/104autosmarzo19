@@ -24,7 +24,7 @@ import { PostventaServicesTable, newPostventaRow } from '../components/Postventa
 import { AppointmentConfirmDialog } from '../components/AppointmentConfirmDialog';
 import { CAR_BRANDS, CAR_MODELS, formatCurrency, isHoliday, COLOMBIA_HOLIDAYS } from '../lib/utils';
 import { toast } from 'sonner';
-import { Plus, Calendar as CalendarIcon, Clock, User, Car, DollarSign, QrCode, CheckCircle, ArrowRight, AlertCircle, Users, Package, Trash2, PlusCircle, MessageCircle, Mail, Send, UserCog, CalendarClock, Lock } from 'lucide-react';
+import { Plus, Calendar as CalendarIcon, Clock, User, Car, DollarSign, QrCode, CheckCircle, ArrowRight, AlertCircle, Users, Package, Trash2, PlusCircle, MessageCircle, Mail, Send, UserCog, CalendarClock, Lock, Loader2 } from 'lucide-react';
 import { format } from 'date-fns';
 import { es } from 'date-fns/locale';
 import { PostventaBadge } from '../components/PostventaBadge';
@@ -411,6 +411,39 @@ export const Appointments = () => {
     };
 
     const closeReschedule = () => setRescheduleOrder(null);
+
+    // NOTIFICAR AL CLIENTE desde la tarjeta de la cita (WhatsApp o correo)
+    const [notifyOrder, setNotifyOrder] = useState(null);
+    const [notifyEmail, setNotifyEmail] = useState('');
+    const [notifySending, setNotifySending] = useState(false);
+    const openNotify = (order) => { setNotifyOrder(order); setNotifyEmail(order.client_email || ''); };
+    const notifyWhatsApp = async () => {
+        // La ventana se abre antes de esperar al servidor para que el navegador no la bloquee
+        const win = window.open('', '_blank');
+        try {
+            const res = await notificationsAPI.send({ order_id: notifyOrder.id, send_whatsapp: true });
+            const wa = res.data.results?.whatsapp;
+            if (!wa?.success) throw new Error(wa?.error || 'No se pudo generar el mensaje');
+            if (win) win.location.href = wa.url; else window.location.href = wa.url;
+            toast.success('Abriendo WhatsApp con el mensaje de la cita');
+        } catch (error) {
+            if (win) win.close();
+            toast.error(error.response?.data?.detail || error.message || 'No se pudo abrir WhatsApp');
+        }
+    };
+    const notifyByEmail = async () => {
+        const email = notifyEmail.trim();
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) { toast.error('Escribe un correo válido'); return; }
+        setNotifySending(true);
+        try {
+            const res = await notificationsAPI.send({ order_id: notifyOrder.id, send_email: true, email });
+            const em = res.data.results?.email;
+            if (em?.success) { toast.success(`Correo de la cita enviado a ${email}`); setNotifyOrder(null); }
+            else toast.error(em?.error || 'No se pudo enviar el correo');
+        } catch (error) {
+            toast.error(error.response?.data?.detail || 'No se pudo enviar el correo');
+        } finally { setNotifySending(false); }
+    };
 
     const handleRsDateChange = async (newDate) => {
         if (!newDate) return;
@@ -2234,6 +2267,16 @@ export const Appointments = () => {
                                                                             Reagendar
                                                                         </Button>
                                                                     )}
+                                                                    <Button
+                                                                        size="sm"
+                                                                        variant="outline"
+                                                                        onClick={(e) => { e.stopPropagation(); openNotify(order); }}
+                                                                        className="border-green-500/40 text-green-400 hover:bg-green-500/10"
+                                                                        data-testid={`notify-btn-${order.id}`}
+                                                                    >
+                                                                        <Send className="w-3 h-3 mr-1" />
+                                                                        Notificar
+                                                                    </Button>
                                                                     <ServiceInfoButton orderId={order.id} />
                                                                     <UpdateOrderButton order={order} onUpdated={() => fetchOrders(selectedDate)} />
                                                                     <OrderStatusBadge status={order.status} />
@@ -2254,6 +2297,61 @@ export const Appointments = () => {
 
             {/* Notificaciones: reenviar correo/WhatsApp y corregir contacto */}
             <AppointmentNotifications />
+
+            {/* Dialog Notificar al cliente (WhatsApp o correo) */}
+            <Dialog open={!!notifyOrder} onOpenChange={(v) => !v && setNotifyOrder(null)}>
+                <DialogContent className="max-w-md">
+                    <DialogHeader>
+                        <DialogTitle className="flex items-center gap-2">
+                            <Send className="w-5 h-5 text-green-400" /> Notificar al cliente
+                        </DialogTitle>
+                        <DialogDescription>
+                            {notifyOrder && <>Se envía la confirmación de la cita de <strong>{notifyOrder.client_name}</strong> ({notifyOrder.plate}) con su fecha, franja y servicios.</>}
+                        </DialogDescription>
+                    </DialogHeader>
+                    {notifyOrder && (
+                        <div className="space-y-4">
+                            <div className="space-y-2">
+                                <Label>WhatsApp</Label>
+                                <Button
+                                    variant="outline"
+                                    className="w-full bg-green-500/10 border-green-500/30 hover:bg-green-500/20 text-green-500"
+                                    onClick={notifyWhatsApp}
+                                    disabled={!notifyOrder.client_phone}
+                                    data-testid="notify-whatsapp-btn"
+                                >
+                                    <MessageCircle className="w-4 h-4 mr-2" />
+                                    {notifyOrder.client_phone ? `Enviar por WhatsApp a ${notifyOrder.client_phone}` : 'El cliente no tiene teléfono'}
+                                </Button>
+                                <p className="text-xs text-muted-foreground">Abre WhatsApp con el mensaje listo; solo tocas Enviar.</p>
+                            </div>
+                            <div className="space-y-2">
+                                <Label htmlFor="notify-email">Correo</Label>
+                                <div className="flex gap-2">
+                                    <Input
+                                        id="notify-email"
+                                        type="email"
+                                        placeholder="correo@cliente.com"
+                                        value={notifyEmail}
+                                        onChange={(e) => setNotifyEmail(e.target.value)}
+                                        data-testid="notify-email-input"
+                                    />
+                                    <Button
+                                        variant="outline"
+                                        className="bg-blue-500/10 border-blue-500/30 hover:bg-blue-500/20 text-blue-500"
+                                        onClick={notifyByEmail}
+                                        disabled={notifySending}
+                                        data-testid="notify-email-btn"
+                                    >
+                                        {notifySending ? <Loader2 className="w-4 h-4 animate-spin" /> : <><Mail className="w-4 h-4 mr-2" />Enviar</>}
+                                    </Button>
+                                </div>
+                                <p className="text-xs text-muted-foreground">Le llega el correo de confirmación con el código QR de la cita.</p>
+                            </div>
+                        </div>
+                    )}
+                </DialogContent>
+            </Dialog>
 
             {/* Dialog Reasignar Cita */}
             <Dialog open={!!rescheduleOrder} onOpenChange={(v) => !v && closeReschedule()}>
