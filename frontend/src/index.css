@@ -211,3 +211,6 @@ input[type="number"]:disabled {
     background-color: #f4f4f5 !important;
     color: #3f3f46 !important;
 }
+
+/* Sin zoom por doble toque ni pellizco; el texto no se agranda solo en iPhone */
+html { touch-action: pan-x pan-y; -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
