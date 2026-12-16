@@ -6612,6 +6612,88 @@ async def quality_list_vehicle_photos(date: Optional[str] = None, current_user: 
     return rows
 
 
+# ==================== CALIDAD · biblioteca de autos (fotos y videos) ====================
+LIBRARY_ROLES = [UserRole.CALIDAD, UserRole.ADMIN, UserRole.COORDINADOR]
+_library_thumbs: Dict[str, str] = {}
+
+
+def _library_thumb(key: str, data_url: Optional[str]) -> Optional[str]:
+    if not data_url or not str(data_url).startswith("data:image"):
+        return None
+    if key not in _library_thumbs:
+        jpeg = _compress_data_url_image(data_url, 240, 55)
+        if len(_library_thumbs) > 2000:
+            _library_thumbs.clear()
+        _library_thumbs[key] = ("data:image/jpeg;base64," + base64.b64encode(jpeg).decode("ascii")) if jpeg else ""
+    return _library_thumbs[key] or None
+
+
+@api_router.get("/quality/library")
+async def quality_library(q: Optional[str] = None, page: int = 1, current_user: dict = Depends(require_roles(LIBRARY_ROLES))):
+    """Autos con fotos o videos (360°, control de calidad o fotos registradas), los más recientes primero."""
+    linked = await db.vehicle_photo_records.distinct("order_id", {"order_id": {"$ne": None}})
+    match: Dict[str, Any] = {"$or": [
+        {"inspection_at": {"$ne": None}}, {"quality_checked_at": {"$ne": None}},
+        {"inspection_video_url": {"$ne": None}}, {"quality_video_url": {"$ne": None}},
+        {"id": {"$in": linked}},
+    ]}
+    term = (q or "").strip()
+    if term:
+        compact = re.sub(r"[^A-Z0-9]", "", term.upper())
+        ors = [{"client_name": {"$regex": re.escape(term), "$options": "i"}},
+               {"brand": {"$regex": re.escape(term), "$options": "i"}},
+               {"model": {"$regex": re.escape(term), "$options": "i"}}]
+        if compact:
+            ors.append({"plate": {"$regex": "[\\s.-]*".join(re.escape(c) for c in compact), "$options": "i"}})
+        match = {"$and": [match, {"$or": ors}]}
+    page = max(1, page)
+    size = 40
+    total = await db.orders.count_documents(match)
+    pipeline = [
+        {"$match": match},
+        {"$addFields": {"_last": {"$ifNull": ["$quality_checked_at", {"$ifNull": ["$inspection_at", "$created_at"]}]}}},
+        {"$sort": {"_last": -1}},
+        {"$skip": (page - 1) * size}, {"$limit": size},
+        {"$project": {
+            "_id": 0, "id": 1, "plate": 1, "brand": 1, "model": 1, "color": 1, "client_name": 1, "status": 1,
+            "date": 1, "inspection_at": 1, "quality_checked_at": 1, "updated_at": 1, "profile_photo_url": 1,
+            "first_360": {"$arrayElemAt": [{"$ifNull": ["$inspection_photos", []]}, 0]},
+            "photos_360": {"$size": {"$ifNull": ["$inspection_photos", []]}},
+            "photos_quality": {"$size": {"$ifNull": ["$quality_photos", []]}},
+            "has_video_360": {"$cond": [{"$ifNull": ["$inspection_video_url", False]}, True, False]},
+            "has_video_quality": {"$cond": [{"$ifNull": ["$quality_video_url", False]}, True, False]},
+        }},
+    ]
+    rows = await db.orders.aggregate(pipeline).to_list(size)
+    for r in rows:
+        src = r.pop("profile_photo_url", None) or r.get("first_360")
+        r.pop("first_360", None)
+        r["thumb"] = await asyncio.to_thread(_library_thumb, f"{r['id']}|{r.get('updated_at')}", src)
+        r["photos_registro"] = await db.vehicle_photo_records.count_documents({"order_id": r["id"]})
+    return {"items": rows, "total": total, "page": page, "pages": max(1, -(-total // size))}
+
+
+@api_router.get("/quality/library/{order_id}")
+async def quality_library_vehicle(order_id: str, current_user: dict = Depends(require_roles(LIBRARY_ROLES))):
+    """Fotos y videos de un auto: Revisión 360°, control de calidad y fotos registradas por Calidad."""
+    order = await db.orders.find_one({"id": order_id}, {"_id": 0, "id": 1, "plate": 1, "brand": 1, "model": 1, "color": 1,
+                                                        "client_name": 1, "status": 1, "date": 1, "order_code": 1,
+                                                        "inspection_photos": 1, "inspection_notes": 1, "inspection_at": 1,
+                                                        "inspection_video_url": 1, "quality_photos": 1, "quality_notes": 1,
+                                                        "quality_checked_at": 1, "quality_by_name": 1, "quality_video_url": 1,
+                                                        "quality_reviews": 1, "profile_photo_url": 1})
+    if not order:
+        raise HTTPException(status_code=404, detail="Vehículo no encontrado")
+    registro = await db.vehicle_photo_records.find({"order_id": order_id}, {"_id": 0, "thumb": 0}).sort("created_at", -1).to_list(100)
+    reg_photos = {r["photo"] for r in registro}
+    order["inspection_photos"] = [p for p in (order.get("inspection_photos") or []) if p not in reg_photos]
+    order["registro_photos"] = [{"photo": r["photo"], "at": r.get("created_at"), "by": r.get("taken_by_name"),
+                                 "notes": r.get("notes")} for r in registro]
+    order["has_video_360"] = bool(order.pop("inspection_video_url", None))
+    order["has_video_quality"] = bool(order.pop("quality_video_url", None))
+    return order
+
+
 class RollBoxRead(BaseModel):
     photo: str  # data URL de la foto de la caja
 

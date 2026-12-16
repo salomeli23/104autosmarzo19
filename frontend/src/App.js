@@ -10,6 +10,7 @@ import { Appointments } from './pages/Appointments';
 import { CheckIn } from './pages/CheckIn';
 import { PriorizarCheckin } from './pages/PriorizarCheckin';
 import { RegistroFotoVehiculo } from './pages/RegistroFotoVehiculo';
+import { BibliotecaAutos } from './pages/BibliotecaAutos';
 import { Vehicles } from './pages/Vehicles';
 import { Inspections } from './pages/Inspections';
 import { Assign } from './pages/Assign';
@@ -120,6 +121,14 @@ function AppRoutes() {
                         <Appointments />
                     </ProtectedRoute>
                 } 
+            />
+            <Route
+                path="/biblioteca"
+                element={
+                    <ProtectedRoute allowedRoles={['calidad']}>
+                        <BibliotecaAutos />
+                    </ProtectedRoute>
+                }
             />
             <Route
                 path="/registro-foto"

@@ -264,6 +264,13 @@ export const legacyNotificationsAPI = {
     markRead: (id) => api.put(`/alerts/${id}/read`),
 };
 
+export const libraryAPI = {
+    list: (q, page = 1) => api.get('/quality/library', { params: { q: q || undefined, page } }),
+    get: (orderId) => api.get(`/quality/library/${orderId}`),
+    video360: (orderId) => api.get(`/orders/${orderId}/inspection-video`, { responseType: 'blob', timeout: 120000 }),
+    videoQuality: (orderId) => api.get(`/orders/${orderId}/quality-video`, { responseType: 'blob', timeout: 120000 }),
+};
+
 export const vehiclePhotoAPI = {
     readPlate: (photo) => api.post('/quality/read-plate', { photo }, { timeout: 90000 }),
     plateMatch: (plate) => api.get(`/quality/plate-match/${encodeURIComponent(plate)}`),

@@ -53,7 +53,7 @@ import {
     FileCheck2,
     BellRing,
     ListOrdered,
-    FilePen, PanelLeftClose, PanelLeftOpen, LockKeyhole, ChevronUp, Zap, ScanLine, Camera } from 'lucide-react';
+    FilePen, PanelLeftClose, PanelLeftOpen, LockKeyhole, ChevronUp, Zap, ScanLine, Camera, Library } from 'lucide-react';
 
 const LOGO_URL = "https://customer-assets-v7afamib.emergentagent.net/job_b82a71c1-21ff-43aa-b9e3-58e664ba5004/artifacts/bi9tgemi_Recurso%203%402x.png";
 
@@ -70,6 +70,7 @@ const navItems = [
     },
     { path: '/registro-foto', label: 'Registrar vehículo (foto)', short: 'Foto', icon: Camera, roles: ['calidad'] },
     { path: '/inspections', label: 'Registro 360°', icon: ScanLine, roles: ['calidad'] },
+    { path: '/biblioteca', label: 'Biblioteca de autos', short: 'Biblioteca', icon: Library, roles: ['calidad'] },
     { path: '/vehicles', label: 'Vehículos', icon: Car, roles: ['admin', 'coordinador'] },
     { path: '/auto-asignar', label: 'Autos por Asignar', icon: UserPlus, roles: ['admin', 'coordinador'] },
     {
