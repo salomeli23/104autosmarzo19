@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { ordersAPI, servicesAPI, slotsAPI, notificationsAPI, paymentsAPI, discountCodesAPI } from '../lib/api';
 import { Card, CardContent, CardHeader, CardTitle } from '../components/ui/card';
 import { Button } from '../components/ui/button';
@@ -41,6 +42,7 @@ import { AppointmentNotifications } from '../components/AppointmentNotifications
 const APPOINTMENT_TYPE_LABELS = { franja: 'Por franja', prioridad: 'Por prioridad', postventa: 'Postventa' };
 
 export const Appointments = () => {
+    const navigate = useNavigate();
     const [orders, setOrders] = useState([]);
     const [loading, setLoading] = useState(true);
     const [selectedDate, setSelectedDate] = useState(new Date());
@@ -2255,6 +2257,17 @@ export const Appointments = () => {
                                                                             <ServiceBadge key={idx} service={s.service || s} />
                                                                         ))}
                                                                     </div>
+                                                                    {order.status === 'agendado' && (
+                                                                        <Button
+                                                                            size="sm"
+                                                                            onClick={(e) => { e.stopPropagation(); navigate(`/checkin?code=${encodeURIComponent(order.order_code || order.plate)}`); }}
+                                                                            className="bg-violet-600 hover:bg-violet-700 text-white"
+                                                                            data-testid={`checkin-btn-${order.id}`}
+                                                                        >
+                                                                            <QrCode className="w-3 h-3 mr-1" />
+                                                                            Hacer check-in
+                                                                        </Button>
+                                                                    )}
                                                                     {order.status === 'agendado' && (
                                                                         <Button
                                                                             size="sm"
