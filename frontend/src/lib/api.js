@@ -264,11 +264,12 @@ export const legacyNotificationsAPI = {
     markRead: (id) => api.put(`/alerts/${id}/read`),
 };
 
+// Enlaces firmados de fotos y videos (los entrega el servidor ya firmados, sin token)
+export const mediaUrl = (path) => (path ? `${BACKEND_URL}${path}` : null);
+
 export const libraryAPI = {
     list: (q, page = 1) => api.get('/quality/library', { params: { q: q || undefined, page } }),
     get: (orderId) => api.get(`/quality/library/${orderId}`),
-    video360: (orderId) => api.get(`/orders/${orderId}/inspection-video`, { responseType: 'blob', timeout: 120000 }),
-    videoQuality: (orderId) => api.get(`/orders/${orderId}/quality-video`, { responseType: 'blob', timeout: 120000 }),
 };
 
 export const vehiclePhotoAPI = {

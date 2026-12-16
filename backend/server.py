@@ -11,7 +11,7 @@ import os
 import logging
 from pathlib import Path
 from pydantic import BaseModel, Field, EmailStr
-from typing import List, Optional, Dict, Any
+from typing import List, Optional, Dict, Any, Tuple
 import uuid
 from datetime import datetime, timezone, timedelta
 import jwt
@@ -3121,8 +3121,6 @@ async def get_inspected_vehicles(
     """Vehículos con Revisión 360° completada (sin las fotos, solo el conteo)."""
     pipeline = [
         {"$match": {"inspection_at": {"$ne": None}}},
-        {"$sort": {"inspection_at": -1}},
-        {"$limit": 500},
         {"$project": {
             "_id": 0, "id": 1, "order_code": 1, "plate": 1, "brand": 1, "model": 1, "year": 1,
             "color": 1, "client_name": 1, "client_phone": 1, "status": 1, "is_postventa": 1,
@@ -3130,8 +3128,10 @@ async def get_inspected_vehicles(
             "ingreso_at": 1, "inspection_at": 1, "inspection_notes": 1, "inspection_video_url": 1,
             "photos_count": {"$size": {"$ifNull": ["$inspection_photos", []]}},
         }},
+        {"$sort": {"inspection_at": -1}},
+        {"$limit": 500},
     ]
-    return await db.orders.aggregate(pipeline).to_list(500)
+    return await db.orders.aggregate(pipeline, allowDiskUse=True).to_list(500)
 
 # ============================================================
 # Pre-Asignación de Técnico (Autos por Asignar) — antes de Corte
@@ -6613,24 +6613,146 @@ async def quality_list_vehicle_photos(date: Optional[str] = None, current_user: 
 
 
 # ==================== CALIDAD · biblioteca de autos (fotos y videos) ====================
+# Rápida: las listas no llevan fotos dentro. Cada foto y video tiene su propio enlace firmado (válido unos días)
+# que el navegador guarda en caché; las miniaturas se generan una sola vez y quedan guardadas; los videos se
+# sirven por partes (Range) para que empiecen a reproducirse sin descargarlos completos.
+import hmac as _hmac
+import hashlib as _hashlib
+from collections import OrderedDict as _OrderedDict
+
 LIBRARY_ROLES = [UserRole.CALIDAD, UserRole.ADMIN, UserRole.COORDINADOR]
-_library_thumbs: Dict[str, str] = {}
+MEDIA_KINDS = {"cover": None, "insp": "inspection_photos", "qual": "quality_photos"}
+MEDIA_VIDEO_COLLECTIONS = {"insp": "inspection_videos", "qual": "quality_videos"}
 
 
-def _library_thumb(key: str, data_url: Optional[str]) -> Optional[str]:
-    if not data_url or not str(data_url).startswith("data:image"):
+def _media_exp() -> int:
+    # Vence al final del día siguiente (UTC): el enlace no cambia durante el día y el navegador lo reutiliza
+    day = int(datetime.now(timezone.utc).timestamp()) // 86400
+    return (day + 2) * 86400
+
+
+def _media_sig(path: str, exp: int) -> str:
+    return _hmac.new(JWT_SECRET.encode(), f"{path}|{exp}".encode(), _hashlib.sha256).hexdigest()[:32]
+
+
+def _media_url(path: str) -> str:
+    exp = _media_exp()
+    return f"/api{path}?e={exp}&s={_media_sig(path, exp)}"
+
+
+def _media_check(path: str, e: int, sig: str):
+    if e < int(datetime.now(timezone.utc).timestamp()) or not _hmac.compare_digest(_media_sig(path, e), sig or ""):
+        raise HTTPException(status_code=403, detail="Enlace vencido")
+
+
+def _photo_urls(order_id: str, kind: str, idx: int, ver: str) -> dict:
+    base = f"/media/o/{order_id}/{kind}/{idx}/{ver}"
+    return {"thumb": _media_url(base + "/thumb.jpg"), "full": _media_url(base + "/full.jpg")}
+
+
+def _data_url_bytes(data_url: str) -> Tuple[bytes, str]:
+    header, b64 = data_url.split(",", 1)
+    mime = header.split(";")[0].replace("data:", "") or "image/jpeg"
+    return base64.b64decode(b64), mime
+
+
+async def _media_photo_source(order_id: str, kind: str, idx: int) -> Optional[str]:
+    if kind == "reg":
+        rec = await db.vehicle_photo_records.find_one({"id": order_id}, {"_id": 0, "photo": 1})
+        return (rec or {}).get("photo")
+    if kind == "cover":
+        o = await db.orders.find_one({"id": order_id}, {"_id": 0, "profile_photo_url": 1, "inspection_photos": {"$slice": 1}})
+        if not o:
+            return None
+        return o.get("profile_photo_url") or ((o.get("inspection_photos") or [None])[0])
+    field = MEDIA_KINDS.get(kind)
+    if not field:
         return None
-    if key not in _library_thumbs:
-        jpeg = _compress_data_url_image(data_url, 240, 55)
-        if len(_library_thumbs) > 2000:
-            _library_thumbs.clear()
-        _library_thumbs[key] = ("data:image/jpeg;base64," + base64.b64encode(jpeg).decode("ascii")) if jpeg else ""
-    return _library_thumbs[key] or None
+    o = await db.orders.find_one({"id": order_id}, {"_id": 0, field: {"$slice": [idx, 1]}, "id": 1})
+    arr = (o or {}).get(field) or []
+    return arr[0] if arr else None
+
+
+@api_router.get("/media/o/{order_id}/{kind}/{idx}/{ver}/{size}.jpg")
+async def media_photo(order_id: str, kind: str, idx: int, ver: str, size: str, e: int = 0, s: str = ""):
+    _media_check(f"/media/o/{order_id}/{kind}/{idx}/{ver}/{size}.jpg", e, s)
+    headers = {"Cache-Control": "private, max-age=604800, immutable"}
+    if size == "thumb":
+        key = f"{order_id}|{kind}|{idx}|{ver}"
+        cached = await db.media_thumbs.find_one({"key": key}, {"_id": 0, "data": 1})
+        if cached:
+            return FastAPIResponse(content=bytes(cached["data"]), media_type="image/jpeg", headers=headers)
+    src = await _media_photo_source(order_id, kind, idx)
+    if not src or not str(src).startswith("data:"):
+        raise HTTPException(status_code=404, detail="Foto no encontrada")
+    if size == "thumb":
+        jpeg = await asyncio.to_thread(_compress_data_url_image, src, 360, 62)
+        if not jpeg:
+            raise HTTPException(status_code=404, detail="Foto no válida")
+        await db.media_thumbs.update_one({"key": f"{order_id}|{kind}|{idx}|{ver}"},
+                                         {"$set": {"data": jpeg, "at": datetime.now(timezone.utc).isoformat()}}, upsert=True)
+        return FastAPIResponse(content=jpeg, media_type="image/jpeg", headers=headers)
+    raw, mime = await asyncio.to_thread(_data_url_bytes, src)
+    if len(raw) > 700_000:  # foto muy pesada: se entrega reducida
+        jpeg = await asyncio.to_thread(_compress_data_url_image, src, 1600, 78)
+        if jpeg:
+            raw, mime = jpeg, "image/jpeg"
+    return FastAPIResponse(content=raw, media_type=mime, headers=headers)
+
+
+_video_cache: "_OrderedDict[str, Tuple[bytes, str]]" = _OrderedDict()
+
+
+async def _video_bytes(kind: str, order_id: str) -> Optional[Tuple[bytes, str]]:
+    key = f"{kind}|{order_id}"
+    if key in _video_cache:
+        _video_cache.move_to_end(key)
+        return _video_cache[key]
+    coll = MEDIA_VIDEO_COLLECTIONS.get(kind)
+    doc = await db[coll].find_one({"order_id": order_id}) if coll else None
+    if not doc:
+        return None
+    item = (bytes(doc["data"]), doc.get("content_type") or "video/webm")
+    _video_cache[key] = item
+    while len(_video_cache) > 4:
+        _video_cache.popitem(last=False)
+    return item
+
+
+@api_router.get("/media/v/{order_id}/{kind}/{ver}/video")
+async def media_video(order_id: str, kind: str, ver: str, request: Request, e: int = 0, s: str = ""):
+    _media_check(f"/media/v/{order_id}/{kind}/{ver}/video", e, s)
+    item = await _video_bytes(kind, order_id)
+    if not item:
+        raise HTTPException(status_code=404, detail="Video no encontrado")
+    data, mime = item
+    size = len(data)
+    headers = {"Accept-Ranges": "bytes", "Cache-Control": "private, max-age=604800, immutable"}
+    rng = request.headers.get("range")
+    m = re.match(r"bytes=(\d*)-(\d*)", rng or "")
+    if m and (m.group(1) or m.group(2)):
+        if m.group(1):
+            start = int(m.group(1))
+            end = int(m.group(2)) if m.group(2) else size - 1
+        else:
+            start = max(0, size - int(m.group(2)))
+            end = size - 1
+        end = min(end, size - 1, start + 2 * 1024 * 1024 - 1)  # partes de máx. 2 MB
+        if start >= size:
+            return FastAPIResponse(status_code=416, headers={"Content-Range": f"bytes */{size}"})
+        headers["Content-Range"] = f"bytes {start}-{end}/{size}"
+        return FastAPIResponse(content=data[start:end + 1], status_code=206, media_type=mime, headers=headers)
+    return FastAPIResponse(content=data, media_type=mime, headers=headers)
+
+
+def _video_url(order_id: str, kind: str, ver: str) -> str:
+    return _media_url(f"/media/v/{order_id}/{kind}/{ver}/video")
 
 
 @api_router.get("/quality/library")
 async def quality_library(q: Optional[str] = None, page: int = 1, current_user: dict = Depends(require_roles(LIBRARY_ROLES))):
-    """Autos con fotos o videos (360°, control de calidad o fotos registradas), los más recientes primero."""
+    """Autos con fotos o videos (360°, control de calidad o fotos registradas), los más recientes primero.
+    Sin fotos dentro: cada auto trae el enlace de su miniatura."""
     linked = await db.vehicle_photo_records.distinct("order_id", {"order_id": {"$ne": None}})
     match: Dict[str, Any] = {"$or": [
         {"inspection_at": {"$ne": None}}, {"quality_checked_at": {"$ne": None}},
@@ -6651,46 +6773,65 @@ async def quality_library(q: Optional[str] = None, page: int = 1, current_user: 
     total = await db.orders.count_documents(match)
     pipeline = [
         {"$match": match},
-        {"$addFields": {"_last": {"$ifNull": ["$quality_checked_at", {"$ifNull": ["$inspection_at", "$created_at"]}]}}},
-        {"$sort": {"_last": -1}},
-        {"$skip": (page - 1) * size}, {"$limit": size},
+        # Primero se quitan las fotos (solo se cuentan) y después se ordena: así el orden no pasa el límite de memoria
         {"$project": {
             "_id": 0, "id": 1, "plate": 1, "brand": 1, "model": 1, "color": 1, "client_name": 1, "status": 1,
-            "date": 1, "inspection_at": 1, "quality_checked_at": 1, "updated_at": 1, "profile_photo_url": 1,
-            "first_360": {"$arrayElemAt": [{"$ifNull": ["$inspection_photos", []]}, 0]},
+            "date": 1, "inspection_at": 1, "quality_checked_at": 1,
+            "_last": {"$ifNull": ["$quality_checked_at", {"$ifNull": ["$inspection_at", "$created_at"]}]},
+            "has_cover": {"$or": [{"$gt": [{"$strLenCP": {"$ifNull": ["$profile_photo_url", ""]}}, 0]},
+                                  {"$gt": [{"$size": {"$ifNull": ["$inspection_photos", []]}}, 0]}]},
+            "cover_ver": {"$concat": [{"$toString": {"$strLenCP": {"$ifNull": ["$profile_photo_url", ""]}}}, "-",
+                                      {"$toString": {"$size": {"$ifNull": ["$inspection_photos", []]}}}]},
             "photos_360": {"$size": {"$ifNull": ["$inspection_photos", []]}},
             "photos_quality": {"$size": {"$ifNull": ["$quality_photos", []]}},
             "has_video_360": {"$cond": [{"$ifNull": ["$inspection_video_url", False]}, True, False]},
             "has_video_quality": {"$cond": [{"$ifNull": ["$quality_video_url", False]}, True, False]},
         }},
+        {"$sort": {"_last": -1}},
+        {"$skip": (page - 1) * size}, {"$limit": size},
+        {"$project": {"_last": 0}},
     ]
-    rows = await db.orders.aggregate(pipeline).to_list(size)
+    rows = await db.orders.aggregate(pipeline, allowDiskUse=True).to_list(size)
+    ids = [r["id"] for r in rows]
+    reg_counts = {d["_id"]: d["n"] async for d in db.vehicle_photo_records.aggregate([
+        {"$match": {"order_id": {"$in": ids}}}, {"$group": {"_id": "$order_id", "n": {"$sum": 1}}}])}
     for r in rows:
-        src = r.pop("profile_photo_url", None) or r.get("first_360")
-        r.pop("first_360", None)
-        r["thumb"] = await asyncio.to_thread(_library_thumb, f"{r['id']}|{r.get('updated_at')}", src)
-        r["photos_registro"] = await db.vehicle_photo_records.count_documents({"order_id": r["id"]})
+        ver = r.pop("cover_ver", "0")
+        r["thumb"] = _photo_urls(r["id"], "cover", 0, ver)["thumb"] if r.pop("has_cover", False) else None
+        r["photos_registro"] = reg_counts.get(r["id"], 0)
     return {"items": rows, "total": total, "page": page, "pages": max(1, -(-total // size))}
 
 
 @api_router.get("/quality/library/{order_id}")
 async def quality_library_vehicle(order_id: str, current_user: dict = Depends(require_roles(LIBRARY_ROLES))):
-    """Fotos y videos de un auto: Revisión 360°, control de calidad y fotos registradas por Calidad."""
-    order = await db.orders.find_one({"id": order_id}, {"_id": 0, "id": 1, "plate": 1, "brand": 1, "model": 1, "color": 1,
-                                                        "client_name": 1, "status": 1, "date": 1, "order_code": 1,
-                                                        "inspection_photos": 1, "inspection_notes": 1, "inspection_at": 1,
-                                                        "inspection_video_url": 1, "quality_photos": 1, "quality_notes": 1,
-                                                        "quality_checked_at": 1, "quality_by_name": 1, "quality_video_url": 1,
-                                                        "quality_reviews": 1, "profile_photo_url": 1})
-    if not order:
+    """Fotos y videos de un auto (como enlaces): Revisión 360°, control de calidad y fotos registradas por Calidad."""
+    rows = await db.orders.aggregate([
+        {"$match": {"id": order_id}},
+        {"$project": {
+            "_id": 0, "id": 1, "plate": 1, "brand": 1, "model": 1, "color": 1, "client_name": 1, "status": 1, "date": 1,
+            "order_code": 1, "inspection_notes": 1, "inspection_at": 1, "quality_notes": 1, "quality_checked_at": 1,
+            "quality_by_name": 1, "inspection_video_url": 1, "quality_video_url": 1,
+            "insp_lens": {"$map": {"input": {"$ifNull": ["$inspection_photos", []]}, "in": {"$strLenCP": "$$this"}}},
+            "qual_lens": {"$map": {"input": {"$ifNull": ["$quality_photos", []]}, "in": {"$strLenCP": "$$this"}}},
+        }},
+    ]).to_list(1)
+    if not rows:
         raise HTTPException(status_code=404, detail="Vehículo no encontrado")
-    registro = await db.vehicle_photo_records.find({"order_id": order_id}, {"_id": 0, "thumb": 0}).sort("created_at", -1).to_list(100)
-    reg_photos = {r["photo"] for r in registro}
-    order["inspection_photos"] = [p for p in (order.get("inspection_photos") or []) if p not in reg_photos]
-    order["registro_photos"] = [{"photo": r["photo"], "at": r.get("created_at"), "by": r.get("taken_by_name"),
-                                 "notes": r.get("notes")} for r in registro]
-    order["has_video_360"] = bool(order.pop("inspection_video_url", None))
-    order["has_video_quality"] = bool(order.pop("quality_video_url", None))
+    order = rows[0]
+    registro = await db.vehicle_photo_records.aggregate([
+        {"$match": {"order_id": order_id}}, {"$sort": {"created_at": -1}},
+        {"$project": {"_id": 0, "id": 1, "created_at": 1, "taken_by_name": 1, "notes": 1, "len": {"$strLenCP": "$photo"}}},
+    ]).to_list(100)
+    reg_lens = {r["len"] for r in registro}
+    order["registro_photos"] = [{**_photo_urls(r["id"], "reg", 0, str(r["len"])), "at": r.get("created_at"),
+                                 "by": r.get("taken_by_name"), "notes": r.get("notes")} for r in registro]
+    order["inspection_photos"] = [_photo_urls(order_id, "insp", i, str(n)) for i, n in enumerate(order.pop("insp_lens"))
+                                  if n not in reg_lens]
+    order["quality_photos"] = [_photo_urls(order_id, "qual", i, str(n)) for i, n in enumerate(order.pop("qual_lens"))]
+    v360 = order.pop("inspection_video_url", None)
+    vq = order.pop("quality_video_url", None)
+    order["video_360"] = _video_url(order_id, "insp", _hashlib.md5((v360 or "").encode()).hexdigest()[:8]) if v360 else None
+    order["video_quality"] = _video_url(order_id, "qual", _hashlib.md5((vq or "").encode()).hexdigest()[:8]) if vq else None
     return order
 
 
