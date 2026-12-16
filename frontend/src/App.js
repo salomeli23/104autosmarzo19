@@ -8,6 +8,7 @@ import { Login } from './pages/Login';
 import { Dashboard } from './pages/Dashboard';
 import { Appointments } from './pages/Appointments';
 import { CheckIn } from './pages/CheckIn';
+import { PriorizarCheckin } from './pages/PriorizarCheckin';
 import { Vehicles } from './pages/Vehicles';
 import { Inspections } from './pages/Inspections';
 import { Assign } from './pages/Assign';
@@ -118,6 +119,14 @@ function AppRoutes() {
                         <Appointments />
                     </ProtectedRoute>
                 } 
+            />
+            <Route
+                path="/priorizar-checkin"
+                element={
+                    <ProtectedRoute allowedRoles={['admin', 'coordinador']}>
+                        <PriorizarCheckin />
+                    </ProtectedRoute>
+                }
             />
             <Route 
                 path="/checkin" 

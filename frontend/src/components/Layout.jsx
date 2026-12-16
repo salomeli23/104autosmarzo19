@@ -53,7 +53,7 @@ import {
     FileCheck2,
     BellRing,
     ListOrdered,
-    FilePen, PanelLeftClose, PanelLeftOpen, LockKeyhole, ChevronUp } from 'lucide-react';
+    FilePen, PanelLeftClose, PanelLeftOpen, LockKeyhole, ChevronUp, Zap } from 'lucide-react';
 
 const LOGO_URL = "https://customer-assets-v7afamib.emergentagent.net/job_b82a71c1-21ff-43aa-b9e3-58e664ba5004/artifacts/bi9tgemi_Recurso%203%402x.png";
 
@@ -62,7 +62,12 @@ const navItems = [
     { path: '/dashboard', label: 'Dashboard', icon: LayoutDashboard, roles: ['admin', 'coordinador', 'tecnico', 'facturacion', 'corte', 'accesorios', 'calidad', 'seguridad', 'liquidaciones'] },
     { path: '/settings', label: 'Configuración', icon: Settings, roles: ['admin'] },
     { path: '/appointments', label: 'Agendamiento', icon: Calendar, roles: ['admin', 'asesor'] },
-    { path: '/checkin', label: 'Check-in / Ingreso', icon: QrCode, roles: ['admin', 'asesor'] },
+    {
+        path: '/checkin', label: 'Check-in / Ingreso', icon: QrCode, roles: ['admin', 'asesor'],
+        children: [
+            { path: '/priorizar-checkin', label: 'Priorizar check-in', icon: Zap, roles: ['admin'] },
+        ],
+    },
     { path: '/vehicles', label: 'Vehículos', icon: Car, roles: ['admin', 'coordinador'] },
     { path: '/auto-asignar', label: 'Autos por Asignar', icon: UserPlus, roles: ['admin', 'coordinador'] },
     {
@@ -108,6 +113,9 @@ const COORDINATOR_FLOW = [
     { path: '/reportes', label: 'Reportes', short: 'Reportes', icon: FileSpreadsheet },
 ].map((item, i, all) => ({ ...item, step: i + 1, last: i === all.length - 1, roles: ['coordinador'] }));
 // Inicio del coordinador (resumen rápido) va antes de los pasos
+// Priorizar check-in va debajo del paso Check-in, sin número propio
+COORDINATOR_FLOW.splice(COORDINATOR_FLOW.findIndex(i => i.path === '/checkin') + 1, 0,
+    { path: '/priorizar-checkin', label: 'Priorizar check-in', short: 'Priorizar', icon: Zap, sub: true, roles: ['coordinador'] });
 COORDINATOR_FLOW.unshift({ path: '/inicio-coordinador', label: 'Inicio', short: 'Inicio', icon: LayoutDashboard, roles: ['coordinador'] });
 
 export const Layout = ({ children }) => {

@@ -1,5 +1,5 @@
 import React, { useState, useCallback, useEffect } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { ordersAPI, servicesAPI, serviceExtrasAPI, discountCodesAPI } from '../lib/api';
 import { Card, CardContent, CardHeader, CardTitle } from '../components/ui/card';
 import { Button } from '../components/ui/button';
@@ -129,6 +129,17 @@ export const CheckIn = () => {
         fetchTime();
         const interval = setInterval(fetchTime, 30000);
         return () => clearInterval(interval);
+    }, []);
+
+    // Desde "Priorizar check-in" se llega con ?code=PLACA: se busca la cita de una vez
+    const [searchParams] = useSearchParams();
+    useEffect(() => {
+        const code = searchParams.get('code');
+        if (code) {
+            setOrderCode(code);
+            searchOrder(code);
+        }
+        // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
 
     // Handle QR scan result
