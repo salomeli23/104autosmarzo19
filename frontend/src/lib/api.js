@@ -71,6 +71,7 @@ export const ordersAPI = {
     
     // Step 2: Ingreso
     checkin: (orderCode) => api.post('/orders/checkin', { order_code: orderCode }),
+    prioritizeCheckin: (orderCode, pin, reason) => api.post('/orders/checkin/prioritize', { order_code: orderCode, pin, reason }),
     approveIngreso: (data) => api.post('/orders/ingreso-approval', data),
     
     // Step 3: Inspection

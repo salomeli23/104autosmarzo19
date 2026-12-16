@@ -24,10 +24,11 @@ import { findCatalogService, defaultServicePrice, serviceDescription, stripFilmF
 import { generateOrderPDF } from '../components/OrderPDFGenerator';
 import { Inspection360Inline } from '../components/Inspection360Inline';
 import { toast } from 'sonner';
+import { useAuth } from '../context/AuthContext';
 import { 
     QrCode, Search, Car, User, Phone, FileCheck, 
     Pen, CheckCircle, Plus, DollarSign, ArrowRight,
-    Clock, AlertTriangle, Timer, Shield, Package, Trash2, PlusCircle, Download, FileText
+    Clock, AlertTriangle, Timer, Shield, Package, Trash2, PlusCircle, Download, FileText, Zap, Loader2, Lock
 } from 'lucide-react';
 import api from '../lib/api';
 import { PostventaBadge } from '../components/PostventaBadge';
@@ -51,6 +52,33 @@ export const CheckIn = () => {
     const [serviceCatalog, setServiceCatalog] = useState({});
     const [colombiaTime, setColombiaTime] = useState(null);
     const [waitingInfo, setWaitingInfo] = useState(null);
+    // Priorizar check-in: solo coordinador y administrador, con su PIN personal
+    const { user } = useAuth();
+    const canPrioritize = ['admin', 'subadmin', 'coordinador'].includes(user?.role);
+    const [prioOpen, setPrioOpen] = useState(false);
+    const [prioPin, setPrioPin] = useState('');
+    const [prioReason, setPrioReason] = useState('');
+    const [prioBusy, setPrioBusy] = useState(false);
+    const submitPrioritize = async (e) => {
+        e?.preventDefault();
+        if (prioPin.length < 4 || !orderCode.trim()) return;
+        setPrioBusy(true);
+        try {
+            const res = await ordersAPI.prioritizeCheckin(orderCode.trim().toUpperCase(), prioPin, prioReason.trim() || null);
+            toast.success(`Check-in priorizado: ${res.data?.plate || 'el vehículo'} puede entrar ya`);
+            setPrioOpen(false);
+            setPrioPin('');
+            setPrioReason('');
+            setWaitingInfo(null);
+            await searchOrder(orderCode);
+        } catch (error) {
+            const d = error.response?.data?.detail;
+            toast.error(typeof d === 'string' ? d : 'No se pudo priorizar el check-in');
+            setPrioPin('');
+        } finally {
+            setPrioBusy(false);
+        }
+    };
     
     // Services with prices (upsell support)
     const [selectedServices, setSelectedServices] = useState([]);
@@ -1073,6 +1101,12 @@ export const CheckIn = () => {
                                                     Fecha: {waitingInfo.appointmentDate}
                                                 </p>
                                             </div>
+                                            {canPrioritize && (
+                                                <Button onClick={() => { setPrioPin(''); setPrioReason(''); setPrioOpen(true); }}
+                                                    className="bg-orange-500 hover:bg-orange-600 text-white gap-2" data-testid="prioritize-checkin-btn">
+                                                    <Zap className="w-4 h-4" /> Priorizar check-in (entrada inmediata)
+                                                </Button>
+                                            )}
                                             <Button variant="outline" onClick={() => setWaitingInfo(null)}>
                                                 Buscar otra orden
                                             </Button>
@@ -1082,6 +1116,33 @@ export const CheckIn = () => {
                             </CardContent>
                         </Card>
                     )}
+
+                    <Dialog open={prioOpen} onOpenChange={(v) => !v && !prioBusy && setPrioOpen(false)}>
+                        <DialogContent className="max-w-sm" data-testid="prioritize-checkin-dialog">
+                            <DialogHeader>
+                                <DialogTitle className="flex items-center gap-2"><Zap className="w-5 h-5 text-orange-400" /> Priorizar check-in</DialogTitle>
+                                <DialogDescription>
+                                    El vehículo entra de inmediato, sin esperar la hora de su cita. Queda registrado quién lo autorizó.
+                                </DialogDescription>
+                            </DialogHeader>
+                            <form onSubmit={submitPrioritize} className="space-y-3">
+                                <div className="space-y-1">
+                                    <Label htmlFor="prio-reason">Motivo (opcional)</Label>
+                                    <Input id="prio-reason" value={prioReason} maxLength={200} onChange={(e) => setPrioReason(e.target.value)}
+                                        placeholder="Ej: el cliente llegó temprano y hay bahía libre" data-testid="prioritize-reason-input" />
+                                </div>
+                                <div className="space-y-1">
+                                    <Label htmlFor="prio-pin" className="flex items-center gap-1"><Lock className="w-3.5 h-3.5" /> Tu PIN</Label>
+                                    <Input id="prio-pin" type="password" inputMode="numeric" autoComplete="off" maxLength={10} value={prioPin}
+                                        onChange={(e) => setPrioPin(e.target.value.replace(/\D/g, '').slice(0, 10))} placeholder="•••••"
+                                        className="font-mono text-xl tracking-[0.5em] text-center h-12" data-testid="prioritize-pin-input" />
+                                </div>
+                                <Button type="submit" className="w-full bg-orange-500 hover:bg-orange-600 text-white" disabled={prioBusy || prioPin.length < 4} data-testid="prioritize-submit">
+                                    {prioBusy ? <Loader2 className="w-4 h-4 animate-spin" /> : 'Autorizar entrada inmediata'}
+                                </Button>
+                            </form>
+                        </DialogContent>
+                    </Dialog>
 
                     {/* Colombia Time */}
                     {colombiaTime && !waitingInfo && (

@@ -480,6 +480,10 @@ class OrderResponse(BaseModel):
     # Cita por prioridad
     is_priority: Optional[bool] = False
     priority_reason: Optional[str] = None
+    # Check-in priorizado (entrada inmediata autorizada por coordinador o administrador)
+    checkin_prioritized: Optional[bool] = False
+    checkin_prioritized_by_name: Optional[str] = None
+    checkin_prioritized_reason: Optional[str] = None
     # Reagendación
     rescheduled_at: Optional[str] = None
     rescheduled_by: Optional[str] = None
@@ -2746,8 +2750,8 @@ async def checkin_order(data: CheckInRequest, current_user: dict = Depends(requi
         )
     
     # Validate check-in time based on scheduled time.
-    # Citas por PRIORIDAD se pueden ingresar inmediatamente sin importar la hora.
-    if not order.get("is_priority"):
+    # Citas por PRIORIDAD, o con check-in priorizado por el coordinador o el administrador, entran de inmediato.
+    if not order.get("is_priority") and not order.get("checkin_prioritized"):
         scheduled_time = order.get("scheduled_time")
         can_checkin, message, time_remaining, sched_time = validate_checkin_time(order["date"], scheduled_time)
         if not can_checkin:
@@ -2764,6 +2768,42 @@ async def checkin_order(data: CheckInRequest, current_user: dict = Depends(requi
             )
     
     return OrderResponse(**order)
+
+class PrioritizeCheckin(BaseModel):
+    order_code: str
+    pin: str
+    reason: Optional[str] = None
+
+
+@api_router.post("/orders/checkin/prioritize")
+async def prioritize_checkin(data: PrioritizeCheckin,
+                             current_user: dict = Depends(require_roles([UserRole.ADMIN, UserRole.COORDINADOR]))):
+    """Priorizar check-in: el coordinador o el administrador autoriza con su PIN personal que una cita agendada
+    entre de inmediato, sin esperar la hora de su franja."""
+    await _check_own_pin(current_user["id"], data.pin, "priorizar el check-in")
+    code = (data.order_code or "").strip().upper()
+    compact = re.sub(r"[^A-Z0-9]", "", code)
+    if not compact:
+        raise HTTPException(status_code=400, detail="Ingresa un código de cita o una placa")
+    order = await db.orders.find_one({"order_code": {"$in": list({code, compact})}, "status": OrderStatus.AGENDADO.value}, {"_id": 0})
+    if not order:
+        plate_rx = {"$regex": "^[\\s.-]*" + "[\\s.-]*".join(re.escape(c) for c in compact) + "[\\s.-]*$", "$options": "i"}
+        agendadas = await db.orders.find({"plate": plate_rx, "status": OrderStatus.AGENDADO.value}, {"_id": 0}).to_list(50)
+        today = get_colombia_time().strftime("%Y-%m-%d")
+        upcoming = sorted((o for o in agendadas if (o.get("date") or "") >= today),
+                          key=lambda o: (o.get("date") or "", o.get("scheduled_time") or ""))
+        order = (upcoming or sorted(agendadas, key=lambda o: o.get("date") or "", reverse=True) or [None])[0]
+    if not order:
+        raise HTTPException(status_code=404, detail="No hay una cita agendada con ese código o placa")
+    reason = (data.reason or "").strip()[:200] or None
+    await db.orders.update_one({"id": order["id"]}, {"$set": {
+        "checkin_prioritized": True, "checkin_prioritized_by": current_user["id"],
+        "checkin_prioritized_by_name": current_user.get("name"), "checkin_prioritized_reason": reason,
+        "checkin_prioritized_at": datetime.now(timezone.utc).isoformat()}})
+    logging.getLogger(__name__).info(f"[checkin] {current_user.get('name')} priorizó el check-in de {order.get('plate')}")
+    order = await db.orders.find_one({"id": order["id"]}, {"_id": 0})
+    return OrderResponse(**order)
+
 
 @api_router.post("/orders/ingreso-approval")
 async def approve_ingreso(data: IngresoApproval, current_user: dict = Depends(require_roles([UserRole.ADMIN, UserRole.ASESOR, UserRole.COORDINADOR]))):
