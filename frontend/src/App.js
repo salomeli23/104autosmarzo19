@@ -107,7 +107,7 @@ function AppRoutes() {
             <Route 
                 path="/dashboard" 
                 element={
-                    <ProtectedRoute excludeRoles={['asesor', 'gerencia', 'coordinador']}>
+                    <ProtectedRoute excludeRoles={['asesor', 'gerencia', 'coordinador', 'calidad']}>
                         <Dashboard />
                     </ProtectedRoute>
                 } 
@@ -131,7 +131,7 @@ function AppRoutes() {
             <Route 
                 path="/checkin" 
                 element={
-                    <ProtectedRoute allowedRoles={['admin', 'asesor', 'coordinador']}>
+                    <ProtectedRoute allowedRoles={['admin', 'asesor', 'coordinador', 'calidad']}>
                         <CheckIn />
                     </ProtectedRoute>
                 } 
@@ -299,7 +299,7 @@ function AppRoutes() {
             <Route 
                 path="/reportes" 
                 element={
-                    <ProtectedRoute allowedRoles={['admin', 'liquidaciones', 'facturacion', 'coordinador', 'calidad', 'gerencia']}>
+                    <ProtectedRoute allowedRoles={['admin', 'liquidaciones', 'facturacion', 'coordinador', 'gerencia']}>
                         <Reportes />
                     </ProtectedRoute>
                 } 
@@ -347,7 +347,7 @@ function AppRoutes() {
             <Route 
                 path="/autos-salida" 
                 element={
-                    <ProtectedRoute allowedRoles={['admin', 'facturacion', 'coordinador', 'calidad', 'seguridad']}>
+                    <ProtectedRoute allowedRoles={['admin', 'facturacion', 'coordinador', 'seguridad']}>
                         <AutosSalida />
                     </ProtectedRoute>
                 } 

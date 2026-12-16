@@ -59,11 +59,11 @@ const LOGO_URL = "https://customer-assets-v7afamib.emergentagent.net/job_b82a71c
 
 const navItems = [
     { path: '/consolidacion', label: 'Consolidación de servicios', short: 'Consolidación', icon: ClipboardCheck, roles: ['gerencia', 'admin'] },
-    { path: '/dashboard', label: 'Dashboard', icon: LayoutDashboard, roles: ['admin', 'coordinador', 'tecnico', 'facturacion', 'corte', 'accesorios', 'calidad', 'seguridad', 'liquidaciones'] },
+    { path: '/dashboard', label: 'Dashboard', icon: LayoutDashboard, roles: ['admin', 'coordinador', 'tecnico', 'facturacion', 'corte', 'accesorios', 'seguridad', 'liquidaciones'] },
     { path: '/settings', label: 'Configuración', icon: Settings, roles: ['admin'] },
     { path: '/appointments', label: 'Agendamiento', icon: Calendar, roles: ['admin', 'asesor'] },
     {
-        path: '/checkin', label: 'Check-in / Ingreso', icon: QrCode, roles: ['admin', 'asesor'],
+        path: '/checkin', label: 'Check-in / Ingreso', icon: QrCode, roles: ['admin', 'asesor', 'calidad'],
         children: [
             { path: '/priorizar-checkin', label: 'Priorizar check-in', icon: Zap, roles: ['admin'] },
         ],
@@ -90,8 +90,8 @@ const navItems = [
     { path: '/calidad', label: 'Control de Calidad', icon: BadgeCheck, roles: ['admin', 'calidad', 'coordinador'] },
     { path: '/liquidaciones', label: 'Liquidaciones', icon: HandCoins, roles: ['admin', 'liquidaciones'] },
     { path: '/mis-comisiones', label: 'Mis Comisiones', short: 'Comisiones', icon: BadgeDollarSign, roles: ['asesor'] },
-    { path: '/reportes', label: 'Reportes', icon: FileSpreadsheet, roles: ['admin', 'liquidaciones', 'facturacion', 'coordinador', 'calidad', 'gerencia'] },
-    { path: '/autos-salida', label: 'Listo para Entrega', icon: LogOutIcon, roles: ['admin', 'facturacion', 'coordinador', 'calidad', 'seguridad'] },
+    { path: '/reportes', label: 'Reportes', icon: FileSpreadsheet, roles: ['admin', 'liquidaciones', 'facturacion', 'coordinador', 'gerencia'] },
+    { path: '/autos-salida', label: 'Listo para Entrega', icon: LogOutIcon, roles: ['admin', 'facturacion', 'coordinador', 'seguridad'] },
     { path: '/quotes', label: 'Cotizaciones', icon: FileText, roles: ['admin'] },
     { path: '/service-orders', label: 'Órdenes', icon: Wrench, roles: ['admin', 'coordinador', 'facturacion'] },
     { path: '/postventa', label: 'Postventa / Garantías', icon: ShieldCheck, roles: ['admin', 'coordinador'] },
