@@ -53,7 +53,7 @@ import {
     FileCheck2,
     BellRing,
     ListOrdered,
-    FilePen, PanelLeftClose, PanelLeftOpen, LockKeyhole, ChevronUp, Zap } from 'lucide-react';
+    FilePen, PanelLeftClose, PanelLeftOpen, LockKeyhole, ChevronUp, Zap, ScanLine } from 'lucide-react';
 
 const LOGO_URL = "https://customer-assets-v7afamib.emergentagent.net/job_b82a71c1-21ff-43aa-b9e3-58e664ba5004/artifacts/bi9tgemi_Recurso%203%402x.png";
 
@@ -68,6 +68,7 @@ const navItems = [
             { path: '/priorizar-checkin', label: 'Priorizar check-in', icon: Zap, roles: ['admin'] },
         ],
     },
+    { path: '/inspections', label: 'Registro 360°', icon: ScanLine, roles: ['calidad'] },
     { path: '/vehicles', label: 'Vehículos', icon: Car, roles: ['admin', 'coordinador'] },
     { path: '/auto-asignar', label: 'Autos por Asignar', icon: UserPlus, roles: ['admin', 'coordinador'] },
     {
