@@ -6,6 +6,7 @@ import { Card, CardContent } from '../components/ui/card';
 import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
 import { Label } from '../components/ui/label';
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from '../components/ui/dialog';
 import { toast } from 'sonner';
 import { Camera, Loader2, ScanLine, Link2, AlertTriangle, CheckCircle2, RotateCcw, Save, ArrowRight } from 'lucide-react';
 
@@ -50,6 +51,9 @@ const MatchBox = ({ match, plate }) => match ? (
     </div>
 ) : null;
 
+// Formatos de placa en Colombia: carro ABC123, moto ABC12D
+const PLATE_OK = /^[A-Z]{3}\d{3}$|^[A-Z]{3}\d{2}[A-Z]$/;
+
 export const RegistroFotoVehiculo = () => {
     const fileRef = useRef(null);
     const [photo, setPhoto] = useState(null);
@@ -62,6 +66,8 @@ export const RegistroFotoVehiculo = () => {
     const [saving, setSaving] = useState(false);
     const [records, setRecords] = useState([]);
     const [saved, setSaved] = useState(null); // último registro guardado: { id, plate, linked, match }
+    const [ask, setAsk] = useState(null); // { reason, value }: pregunta la placa cuando no se leyó bien
+    const [confirmed, setConfirmed] = useState(false);
     const navigate = useNavigate();
 
     const loadRecords = useCallback(async () => {
@@ -73,7 +79,7 @@ export const RegistroFotoVehiculo = () => {
     useEffect(() => { loadRecords(); }, [loadRecords]);
 
     const reset = () => {
-        setPhoto(null); setRead(null); setPlate(''); setMatch(null); setNotes('');
+        setPhoto(null); setRead(null); setPlate(''); setMatch(null); setNotes(''); setConfirmed(false); setAsk(null);
         if (fileRef.current) fileRef.current.value = '';
     };
 
@@ -87,7 +93,7 @@ export const RegistroFotoVehiculo = () => {
             toast.error('No se pudo abrir la foto');
             return;
         }
-        setPhoto(dataUrl); setRead(null); setPlate(''); setMatch(null);
+        setPhoto(dataUrl); setRead(null); setPlate(''); setMatch(null); setConfirmed(false); setAsk(null);
         setReading(true);
         try {
             // 1) Lector dentro del celular o la tablet (gratis, sin claves)
@@ -109,8 +115,10 @@ export const RegistroFotoVehiculo = () => {
             setRead(result || { plate: null });
             setPlate(result?.plate || '');
             setMatch(result?.match || null);
-            if (result?.plate) toast.success(`Placa leída: ${result.plate}. Revísala antes de guardar.`);
-            else toast.warning('No se pudo leer la placa en la foto. Escríbela a mano.');
+            // Si no la leyó, o no está segura, o no tiene forma de placa: se le pregunta a la persona
+            if (!result?.plate) setAsk({ reason: 'none', value: '' });
+            else if (result.confianza !== 'alta' || !PLATE_OK.test(result.plate)) setAsk({ reason: 'unsure', value: result.plate });
+            else { setConfirmed(true); toast.success(`Placa leída: ${result.plate}`); }
         } finally {
             setReading(false);
         }
@@ -134,9 +142,22 @@ export const RegistroFotoVehiculo = () => {
         return () => clearTimeout(t);
     }, [plate, photo, read]);
 
+    const confirmAsk = () => {
+        const v = (ask?.value || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+        if (v.length < 5) { toast.error('Escribe la placa (ej: ABC123)'); return; }
+        if (!PLATE_OK.test(v) && ask.reason !== 'format') {
+            setAsk({ reason: 'format', value: v });
+            return;
+        }
+        setPlate(v);
+        setConfirmed(true);
+        setAsk(null);
+    };
+
     const save = async () => {
         const p = plate.replace(/[^A-Z0-9]/g, '');
-        if (p.length < 5) { toast.error('Escribe la placa del vehículo'); return; }
+        if (p.length < 5) { setAsk({ reason: 'none', value: '' }); return; }
+        if (!confirmed || !PLATE_OK.test(p)) { setAsk({ reason: PLATE_OK.test(p) ? 'unsure' : 'format', value: p }); return; }
         setSaving(true);
         try {
             const res = await vehiclePhotoAPI.registerPhoto(photo, p, notes.trim() || null);
@@ -218,7 +239,7 @@ export const RegistroFotoVehiculo = () => {
                                     <div className="space-y-1">
                                         <Label htmlFor="plate-input" className="flex items-center gap-1.5"><ScanLine className="w-4 h-4" /> Placa</Label>
                                         <Input id="plate-input" value={plate} maxLength={8}
-                                            onChange={(e) => setPlate(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ''))}
+                                            onChange={(e) => { setPlate(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '')); setConfirmed(true); }}
                                             placeholder="ABC123" className="font-mono text-2xl tracking-widest h-12 uppercase" data-testid="plate-input" />
                                         {read && (
                                             <p className="text-xs text-muted-foreground">
@@ -271,6 +292,39 @@ export const RegistroFotoVehiculo = () => {
                     </div>
                 )}
             </div>
+            <Dialog open={!!ask} onOpenChange={(v) => { if (!v) setAsk(null); }}>
+                <DialogContent className="max-w-md" data-testid="plate-ask-dialog">
+                    <DialogHeader>
+                        <DialogTitle className="flex items-center gap-2"><ScanLine className="w-5 h-5 text-primary" />
+                            {ask?.reason === 'none' ? 'No se pudo leer la placa' : ask?.reason === 'format' ? '¿La placa está bien escrita?' : '¿Esta es la placa?'}
+                        </DialogTitle>
+                        <DialogDescription>
+                            {ask?.reason === 'none' && 'Mira la foto y escribe la placa del vehículo.'}
+                            {ask?.reason === 'unsure' && 'La app no está segura de haberla leído bien. Compárala con la foto y corrígela si hace falta.'}
+                            {ask?.reason === 'format' && `"${ask?.value}" no tiene la forma de una placa (ABC123 o ABC12D). Revísala; si es correcta, toca Confirmar otra vez.`}
+                        </DialogDescription>
+                    </DialogHeader>
+                    {photo && <img src={photo} alt="Foto del vehículo" className="w-full max-h-56 object-contain rounded-md bg-black" />}
+                    <Input
+                        autoFocus
+                        value={ask?.value || ''}
+                        maxLength={8}
+                        onChange={(e) => setAsk(a => ({ ...a, value: e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ''), reason: a.reason === 'format' ? 'unsure' : a.reason }))}
+                        onKeyDown={(e) => { if (e.key === 'Enter') confirmAsk(); }}
+                        placeholder="ABC123"
+                        className="font-mono text-3xl tracking-widest h-14 text-center uppercase"
+                        data-testid="plate-ask-input"
+                    />
+                    <div className="flex gap-2">
+                        <Button variant="outline" className="flex-1" onClick={() => { setAsk(null); fileRef.current?.click(); }}>
+                            <RotateCcw className="w-4 h-4 mr-1.5" /> Otra foto
+                        </Button>
+                        <Button className="flex-1" onClick={confirmAsk} data-testid="plate-ask-confirm">
+                            <CheckCircle2 className="w-4 h-4 mr-1.5" /> Confirmar placa
+                        </Button>
+                    </div>
+                </DialogContent>
+            </Dialog>
         </div>
     );
 };
