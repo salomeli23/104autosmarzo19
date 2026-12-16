@@ -6578,7 +6578,19 @@ async def quality_read_plate(data: PlatePhoto, current_user: dict = Depends(requ
 @api_router.get("/quality/plate-match/{plate}")
 async def quality_plate_match(plate: str, current_user: dict = Depends(require_roles([UserRole.CALIDAD]))):
     """Si se corrige la placa a mano: el vehículo del sistema con esa placa (o null)."""
-    return {"match": _order_match(await _order_for_plate(plate))}
+    return {"match": _order_match(await _order_for_plate(plate)), "registered": await _plate_registered(plate)}
+
+
+async def _plate_registered(plate: str) -> Optional[dict]:
+    """Si esa placa ya tiene fotos registradas por Calidad: es el mismo auto (no se crea otro)."""
+    p = _norm_plate(plate)
+    if len(p) < 5:
+        return None
+    n = await db.vehicle_photo_records.count_documents({"plate": p})
+    if not n:
+        return None
+    last = await db.vehicle_photo_records.find_one({"plate": p}, {"_id": 0, "created_at": 1, "taken_by_name": 1}, sort=[("created_at", -1)])
+    return {"photos": n, "last_at": last.get("created_at"), "last_by": last.get("taken_by_name")}
 
 
 @api_router.post("/quality/vehicle-photos")
@@ -6793,6 +6805,10 @@ async def _media_photo_source(order_id: str, kind: str, idx: int) -> Optional[st
     if kind == "reg":
         rec = await db.vehicle_photo_records.find_one({"id": order_id}, {"_id": 0, "photo": 1})
         return (rec or {}).get("photo")
+    if kind == "regi":
+        rec = await db.vehicle_photo_records.find_one({"id": order_id}, {"_id": 0, "inspection.photos": {"$slice": [idx, 1]}})
+        arr = ((rec or {}).get("inspection") or {}).get("photos") or []
+        return arr[0] if arr else None
     if kind == "cover":
         o = await db.orders.find_one({"id": order_id}, {"_id": 0, "profile_photo_url": 1, "inspection_photos": {"$slice": 1}})
         if not o:
@@ -6841,8 +6857,11 @@ async def _video_bytes(kind: str, order_id: str) -> Optional[Tuple[bytes, str]]:
     if key in _video_cache:
         _video_cache.move_to_end(key)
         return _video_cache[key]
-    coll = MEDIA_VIDEO_COLLECTIONS.get(kind)
-    doc = await db[coll].find_one({"order_id": order_id}) if coll else None
+    if kind == "regv":  # video de la Revisión 360° de un registro de Calidad
+        doc = await db.inspection_videos.find_one({"order_id": f"reg:{order_id}"})
+    else:
+        coll = MEDIA_VIDEO_COLLECTIONS.get(kind)
+        doc = await db[coll].find_one({"order_id": order_id}) if coll else None
     if not doc:
         return None
     item = (bytes(doc["data"]), doc.get("content_type") or "video/webm")
@@ -6882,90 +6901,224 @@ def _video_url(order_id: str, kind: str, ver: str) -> str:
     return _media_url(f"/media/v/{order_id}/{kind}/{ver}/video")
 
 
+LIBRARY_ADD_HOURS = 5
+# La biblioteca muestra solo lo subido desde el 16-dic-2026 (00:00 en Colombia). No se borra nada: lo anterior
+# sigue guardado en cada orden y en los registros, solo no se lista aquí.
+LIBRARY_SINCE = "2026-12-16T05:00:00+00:00"
+_PLATE_KEY = {"$toUpper": {"$replaceAll": {"input": {"$replaceAll": {"input": {"$replaceAll": {
+    "input": {"$ifNull": ["$plate", ""]}, "find": " ", "replacement": ""}}, "find": "-", "replacement": ""}},
+    "find": ".", "replacement": ""}}}
+_ORDER_HAS_MEDIA = {"$or": [
+    {"inspection_at": {"$ne": None}}, {"quality_checked_at": {"$ne": None}},
+    {"inspection_video_url": {"$ne": None}}, {"quality_video_url": {"$ne": None}},
+]}
+
+
+def _norm_plate(plate: str) -> str:
+    return re.sub(r"[^A-Z0-9]", "", (plate or "").upper())
+
+
+async def _plate_add_window(plate: str) -> Tuple[Optional[str], Optional[str]]:
+    """Desde cuándo y hasta cuándo Calidad puede agregar fotos a ese auto: 5 horas desde su último registro
+    (foto registrada, ingreso, Revisión 360° o control de calidad). Las fotos agregadas no alargan el plazo."""
+    stamps: List[str] = []
+    async for rec in db.vehicle_photo_records.find({"plate": plate, "source": {"$ne": "biblioteca"}},
+                                                   {"_id": 0, "created_at": 1, "inspection.at": 1}):
+        stamps += [rec.get("created_at"), (rec.get("inspection") or {}).get("at")]
+    async for o in db.orders.find({"plate": _plate_rx(plate), "status": {"$ne": OrderStatus.DESISTIMIENTO.value}},
+                                  {"_id": 0, "ingreso_at": 1, "inspection_at": 1, "quality_checked_at": 1}):
+        stamps += [o.get("ingreso_at"), o.get("inspection_at"), o.get("quality_checked_at")]
+    stamps = [x for x in stamps if x]
+    if not stamps:
+        return None, None
+    start = max(stamps)
+    try:
+        dt = datetime.fromisoformat(start.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+    except Exception:
+        return None, None
+    return start, (dt + timedelta(hours=LIBRARY_ADD_HOURS)).isoformat()
+
+
 @api_router.get("/quality/library")
 async def quality_library(q: Optional[str] = None, page: int = 1, current_user: dict = Depends(require_roles(LIBRARY_ROLES))):
-    """Autos con fotos o videos (360°, control de calidad o fotos registradas), los más recientes primero.
+    """Un auto por placa: sus servicios con fotos o videos y las fotos que registró Calidad (con o sin servicio).
     Sin fotos dentro: cada auto trae el enlace de su miniatura."""
-    linked = await db.vehicle_photo_records.distinct("order_id", {"order_id": {"$ne": None}})
-    match: Dict[str, Any] = {"$or": [
-        {"inspection_at": {"$ne": None}}, {"quality_checked_at": {"$ne": None}},
-        {"inspection_video_url": {"$ne": None}}, {"quality_video_url": {"$ne": None}},
-        {"id": {"$in": linked}},
-    ]}
     term = (q or "").strip()
+    compact = _norm_plate(term)
+    omatch: Dict[str, Any] = dict(_ORDER_HAS_MEDIA)
+    rmatch: Dict[str, Any] = {"created_at": {"$gte": LIBRARY_SINCE}}
     if term:
-        compact = re.sub(r"[^A-Z0-9]", "", term.upper())
         ors = [{"client_name": {"$regex": re.escape(term), "$options": "i"}},
                {"brand": {"$regex": re.escape(term), "$options": "i"}},
                {"model": {"$regex": re.escape(term), "$options": "i"}}]
         if compact:
             ors.append({"plate": {"$regex": "[\\s.-]*".join(re.escape(c) for c in compact), "$options": "i"}})
-        match = {"$and": [match, {"$or": ors}]}
-    page = max(1, page)
-    size = 40
-    total = await db.orders.count_documents(match)
-    pipeline = [
-        {"$match": match},
-        # Primero se quitan las fotos (solo se cuentan) y después se ordena: así el orden no pasa el límite de memoria
+            rmatch = {"plate": {"$regex": re.escape(compact)}, "created_at": {"$gte": LIBRARY_SINCE}}
+        else:
+            rmatch = {"plate": "__ninguna__"}
+        omatch = {"$and": [omatch, {"$or": ors}]}
+    orders = await db.orders.aggregate([
+        {"$match": omatch},
         {"$project": {
-            "_id": 0, "id": 1, "plate": 1, "brand": 1, "model": 1, "color": 1, "client_name": 1, "status": 1,
-            "date": 1, "inspection_at": 1, "quality_checked_at": 1,
+            "_id": 0, "id": 1, "key": _PLATE_KEY, "plate": 1, "brand": 1, "model": 1, "client_name": 1, "status": 1,
+            "quality_checked_at": 1,
             "_last": {"$ifNull": ["$quality_checked_at", {"$ifNull": ["$inspection_at", "$created_at"]}]},
             "has_cover": {"$or": [{"$gt": [{"$strLenCP": {"$ifNull": ["$profile_photo_url", ""]}}, 0]},
                                   {"$gt": [{"$size": {"$ifNull": ["$inspection_photos", []]}}, 0]}]},
             "cover_ver": {"$concat": [{"$toString": {"$strLenCP": {"$ifNull": ["$profile_photo_url", ""]}}}, "-",
                                       {"$toString": {"$size": {"$ifNull": ["$inspection_photos", []]}}}]},
-            "photos_360": {"$size": {"$ifNull": ["$inspection_photos", []]}},
-            "photos_quality": {"$size": {"$ifNull": ["$quality_photos", []]}},
-            "has_video_360": {"$cond": [{"$ifNull": ["$inspection_video_url", False]}, True, False]},
-            "has_video_quality": {"$cond": [{"$ifNull": ["$quality_video_url", False]}, True, False]},
+            "photos": {"$add": [{"$size": {"$ifNull": ["$inspection_photos", []]}}, {"$size": {"$ifNull": ["$quality_photos", []]}}]},
+            "videos": {"$add": [{"$cond": [{"$ifNull": ["$inspection_video_url", False]}, 1, 0]},
+                                {"$cond": [{"$ifNull": ["$quality_video_url", False]}, 1, 0]}]},
         }},
-        {"$sort": {"_last": -1}},
-        {"$skip": (page - 1) * size}, {"$limit": size},
-        {"$project": {"_last": 0}},
-    ]
-    rows = await db.orders.aggregate(pipeline, allowDiskUse=True).to_list(size)
-    ids = [r["id"] for r in rows]
-    reg_counts = {d["_id"]: d["n"] async for d in db.vehicle_photo_records.aggregate([
-        {"$match": {"order_id": {"$in": ids}}}, {"$group": {"_id": "$order_id", "n": {"$sum": 1}}}])}
-    for r in rows:
-        ver = r.pop("cover_ver", "0")
-        r["thumb"] = _photo_urls(r["id"], "cover", 0, ver)["thumb"] if r.pop("has_cover", False) else None
-        r["photos_registro"] = reg_counts.get(r["id"], 0)
+        {"$match": {"_last": {"$gte": LIBRARY_SINCE}}},
+    ], allowDiskUse=True).to_list(20000)
+    recs = await db.vehicle_photo_records.aggregate([
+        {"$match": rmatch},
+        {"$sort": {"created_at": -1}},
+        {"$group": {"_id": "$plate", "n": {"$sum": 1}, "last": {"$first": "$created_at"}, "last_id": {"$first": "$id"},
+                    "unlinked": {"$sum": {"$cond": [{"$eq": ["$order_id", None]}, 1, 0]}},
+                    "extra": {"$sum": {"$cond": [{"$eq": ["$order_id", None]}, {"$size": {"$ifNull": ["$inspection.photos", []]}}, 0]}},
+                    "videos": {"$sum": {"$cond": [{"$and": [{"$eq": ["$order_id", None]}, {"$eq": ["$inspection.has_video", True]}]}, 1, 0]}}}},
+    ], allowDiskUse=True).to_list(20000)
+    cars: Dict[str, Dict[str, Any]] = {}
+    for o in sorted(orders, key=lambda x: x.get("_last") or ""):
+        k = o.get("key") or ""
+        if not k:
+            continue
+        c = cars.setdefault(k, {"plate": k, "services": 0, "photos": 0, "videos": 0, "quality": False, "last": ""})
+        c["services"] += 1
+        c["photos"] += o.get("photos") or 0
+        c["videos"] += o.get("videos") or 0
+        c["quality"] = c["quality"] or bool(o.get("quality_checked_at"))
+        c.update({"brand": o.get("brand"), "model": o.get("model"), "client_name": o.get("client_name"), "status": o.get("status")})
+        if (o.get("_last") or "") >= c["last"]:
+            c["last"] = o.get("_last") or c["last"]
+        if o.get("has_cover"):
+            c["thumb"] = _photo_urls(o["id"], "cover", 0, o.get("cover_ver") or "0")["thumb"]
+    for g in recs:
+        k = g["_id"]
+        c = cars.setdefault(k, {"plate": k, "services": 0, "photos": 0, "videos": 0, "quality": False, "last": ""})
+        c["photos"] += (g.get("unlinked") or 0) + (g.get("extra") or 0)
+        c["videos"] += g.get("videos") or 0
+        c["registros"] = g["n"]
+        if (g.get("last") or "") > c["last"]:
+            c["last"] = g["last"]
+        if not c.get("thumb"):
+            c["thumb"] = _photo_urls(g["last_id"], "reg", 0, "0")["thumb"]
+    items = sorted(cars.values(), key=lambda c: c.get("last") or "", reverse=True)
+    page = max(1, page)
+    size = 40
+    total = len(items)
+    rows = items[(page - 1) * size: page * size]
+    for c in rows:
+        c["registered_only"] = c["services"] == 0
     return {"items": rows, "total": total, "page": page, "pages": max(1, -(-total // size))}
 
 
-@api_router.get("/quality/library/{order_id}")
-async def quality_library_vehicle(order_id: str, current_user: dict = Depends(require_roles(LIBRARY_ROLES))):
-    """Fotos y videos de un auto (como enlaces): Revisión 360°, control de calidad y fotos registradas por Calidad."""
-    rows = await db.orders.aggregate([
-        {"$match": {"id": order_id}},
+@api_router.get("/quality/library/plate/{plate}")
+async def quality_library_plate(plate: str, current_user: dict = Depends(require_roles(LIBRARY_ROLES))):
+    """Todo lo de un auto (una placa): fotos registradas por Calidad con fecha y hora, y cada servicio con su
+    Revisión 360°, control de calidad y videos. Dice si Calidad todavía puede agregar fotos (5 horas)."""
+    plate = _norm_plate(plate)
+    if len(plate) < 5:
+        raise HTTPException(status_code=400, detail="Placa no válida")
+    records = await db.vehicle_photo_records.aggregate([
+        {"$match": {"plate": plate, "created_at": {"$gte": LIBRARY_SINCE}}}, {"$sort": {"created_at": -1}},
+        {"$project": {"_id": 0, "id": 1, "created_at": 1, "taken_by_name": 1, "notes": 1, "order_id": 1, "source": 1,
+                      "len": {"$strLenCP": "$photo"},
+                      "insp_at": "$inspection.at", "insp_notes": "$inspection.notes", "insp_video": "$inspection.has_video",
+                      "insp_lens": {"$map": {"input": {"$ifNull": ["$inspection.photos", []]}, "in": {"$strLenCP": "$$this"}}}}},
+    ]).to_list(300)
+    rec_lens = set()
+    out_recs = []
+    for rr in records:
+        rec_lens.add(rr["len"])
+        rec_lens.update(rr.get("insp_lens") or [])
+        out_recs.append({
+            "id": rr["id"], "at": rr.get("created_at"), "by": rr.get("taken_by_name"), "notes": rr.get("notes"),
+            "linked": bool(rr.get("order_id")), "added": rr.get("source") == "biblioteca",
+            **_photo_urls(rr["id"], "reg", 0, str(rr["len"])),
+            "inspection": ({"at": rr["insp_at"], "notes": rr.get("insp_notes"),
+                            "photos": [_photo_urls(rr["id"], "regi", i, str(n)) for i, n in enumerate(rr.get("insp_lens") or [])],
+                            "video": _video_url(rr["id"], "regv", "1") if rr.get("insp_video") else None}
+                           if rr.get("insp_at") else None),
+        })
+    orders = await db.orders.aggregate([
+        {"$match": {"$and": [{"plate": _plate_rx(plate)}, _ORDER_HAS_MEDIA]}},
         {"$project": {
             "_id": 0, "id": 1, "plate": 1, "brand": 1, "model": 1, "color": 1, "client_name": 1, "status": 1, "date": 1,
             "order_code": 1, "inspection_notes": 1, "inspection_at": 1, "quality_notes": 1, "quality_checked_at": 1,
-            "quality_by_name": 1, "inspection_video_url": 1, "quality_video_url": 1,
+            "quality_by_name": 1, "inspection_video_url": 1, "quality_video_url": 1, "created_at": 1,
             "insp_lens": {"$map": {"input": {"$ifNull": ["$inspection_photos", []]}, "in": {"$strLenCP": "$$this"}}},
             "qual_lens": {"$map": {"input": {"$ifNull": ["$quality_photos", []]}, "in": {"$strLenCP": "$$this"}}},
         }},
-    ]).to_list(1)
-    if not rows:
-        raise HTTPException(status_code=404, detail="Vehículo no encontrado")
-    order = rows[0]
-    registro = await db.vehicle_photo_records.aggregate([
-        {"$match": {"order_id": order_id}}, {"$sort": {"created_at": -1}},
-        {"$project": {"_id": 0, "id": 1, "created_at": 1, "taken_by_name": 1, "notes": 1, "len": {"$strLenCP": "$photo"}}},
-    ]).to_list(100)
-    reg_lens = {r["len"] for r in registro}
-    order["registro_photos"] = [{**_photo_urls(r["id"], "reg", 0, str(r["len"])), "at": r.get("created_at"),
-                                 "by": r.get("taken_by_name"), "notes": r.get("notes")} for r in registro]
-    order["inspection_photos"] = [_photo_urls(order_id, "insp", i, str(n)) for i, n in enumerate(order.pop("insp_lens"))
-                                  if n not in reg_lens]
-    order["quality_photos"] = [_photo_urls(order_id, "qual", i, str(n)) for i, n in enumerate(order.pop("qual_lens"))]
-    v360 = order.pop("inspection_video_url", None)
-    vq = order.pop("quality_video_url", None)
-    order["video_360"] = _video_url(order_id, "insp", _hashlib.md5((v360 or "").encode()).hexdigest()[:8]) if v360 else None
-    order["video_quality"] = _video_url(order_id, "qual", _hashlib.md5((vq or "").encode()).hexdigest()[:8]) if vq else None
-    return order
+        {"$match": {"$expr": {"$gte": [{"$ifNull": ["$quality_checked_at", {"$ifNull": ["$inspection_at", "$created_at"]}]}, LIBRARY_SINCE]}}},
+        {"$sort": {"created_at": -1}},
+    ], allowDiskUse=True).to_list(50)
+    services = []
+    for o in orders:
+        oid = o["id"]
+        v360 = o.pop("inspection_video_url", None)
+        vq = o.pop("quality_video_url", None)
+        o["inspection_photos"] = [_photo_urls(oid, "insp", i, str(n)) for i, n in enumerate(o.pop("insp_lens")) if n not in rec_lens]
+        o["quality_photos"] = [_photo_urls(oid, "qual", i, str(n)) for i, n in enumerate(o.pop("qual_lens"))]
+        o["video_360"] = _video_url(oid, "insp", _hashlib.md5(v360.encode()).hexdigest()[:8]) if v360 else None
+        o["video_quality"] = _video_url(oid, "qual", _hashlib.md5(vq.encode()).hexdigest()[:8]) if vq else None
+        services.append(o)
+    if not services and not out_recs:
+        raise HTTPException(status_code=404, detail="No hay fotos de ese vehículo")
+    start, until = await _plate_add_window(plate)
+    head = services[0] if services else {}
+    now = datetime.now(timezone.utc).isoformat()
+    return {
+        "plate": plate, "brand": head.get("brand"), "model": head.get("model"), "color": head.get("color"),
+        "client_name": head.get("client_name"), "status": head.get("status"),
+        "registros": out_recs, "services": services,
+        "add_until": until, "can_add": current_user["role"] == UserRole.CALIDAD.value and bool(until) and now < until,
+    }
+
+
+class LibraryAddPhotos(BaseModel):
+    photos: List[str]
+    notes: Optional[str] = None
+
+
+@api_router.post("/quality/library/plate/{plate}/photos")
+async def quality_library_add_photos(plate: str, data: LibraryAddPhotos, current_user: dict = Depends(require_roles([UserRole.CALIDAD]))):
+    """Calidad agrega fotos a un auto de la biblioteca, hasta 5 horas después de su último registro.
+    Cada foto queda con su fecha y hora; si hay un servicio de esa placa hoy, se vincula."""
+    plate = _norm_plate(plate)
+    if not data.photos:
+        raise HTTPException(status_code=400, detail="Toma al menos una foto")
+    if len(data.photos) > 10:
+        raise HTTPException(status_code=400, detail="Máximo 10 fotos a la vez")
+    _, until = await _plate_add_window(plate)
+    if not until:
+        raise HTTPException(status_code=404, detail="Ese vehículo no está en la biblioteca")
+    if datetime.now(timezone.utc).isoformat() >= until:
+        raise HTTPException(status_code=403, detail=f"Ya pasaron las {LIBRARY_ADD_HOURS} horas para agregar fotos a este vehículo")
+    day = get_colombia_time().strftime("%Y-%m-%d")
+    added = 0
+    for ph in data.photos:
+        jpeg = await asyncio.to_thread(_compress_data_url_image, ph, 1280, 70)
+        if not jpeg:
+            continue
+        await db.vehicle_photo_records.insert_one({
+            "id": str(uuid.uuid4()), "plate": plate, "photo": "data:image/jpeg;base64," + base64.b64encode(jpeg).decode("ascii"),
+            "thumb": None, "notes": (data.notes or "").strip()[:300] or None, "order_id": None, "source": "biblioteca",
+            "taken_by": current_user["id"], "taken_by_name": current_user.get("name"),
+            "created_at": datetime.now(timezone.utc).isoformat(), "date": day,
+        })
+        added += 1
+    if not added:
+        raise HTTPException(status_code=400, detail="Las fotos no son válidas")
+    order = await _order_for_plate(plate)
+    if order:
+        await _link_records_to_order(order["id"], current_user)
+    return {"added": added, "linked": bool(order), "add_until": until}
 
 
 class RollBoxRead(BaseModel):

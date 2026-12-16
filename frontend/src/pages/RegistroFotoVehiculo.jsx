@@ -37,6 +37,15 @@ const resizePhoto = (file) => new Promise((resolve, reject) => {
     reader.readAsDataURL(file);
 });
 
+const fmtWhen = (iso) => iso ? new Date(iso).toLocaleString('es-CO', { timeZone: 'America/Bogota', day: '2-digit', month: 'short', hour: 'numeric', minute: '2-digit' }) : '';
+
+// La placa ya tiene fotos: es el mismo auto, no se crea otro
+const RegisteredBox = ({ registered }) => registered ? (
+    <div className="rounded-lg border border-sky-500/40 bg-sky-500/10 p-3 text-sm text-sky-300" data-testid="plate-registered">
+        Vehículo ya registrado: {registered.photos} foto(s), la última el {fmtWhen(registered.last_at)}{registered.last_by ? ` por ${registered.last_by}` : ''}. La foto se agrega a ese mismo vehículo con su fecha y hora.
+    </div>
+) : null;
+
 const MatchBox = ({ match, plate }) => match ? (
     <div className="rounded-lg border border-emerald-500/40 bg-emerald-500/10 p-3 text-sm space-y-1" data-testid="plate-match">
         <p className="font-semibold text-emerald-400 flex items-center gap-1.5"><Link2 className="w-4 h-4" /> Servicio de hoy: las fotos se vinculan a su 360°</p>
@@ -61,6 +70,7 @@ export const RegistroFotoVehiculo = () => {
     const [read, setRead] = useState(null); // { plate, confianza, marca, color }
     const [plate, setPlate] = useState('');
     const [match, setMatch] = useState(null);
+    const [registered, setRegistered] = useState(null);
     const [checking, setChecking] = useState(false);
     const [notes, setNotes] = useState('');
     const [saving, setSaving] = useState(false);
@@ -93,7 +103,7 @@ export const RegistroFotoVehiculo = () => {
             toast.error('No se pudo abrir la foto');
             return;
         }
-        setPhoto(dataUrl); setRead(null); setPlate(''); setMatch(null); setConfirmed(false); setAsk(null);
+        setPhoto(dataUrl); setRead(null); setPlate(''); setMatch(null); setRegistered(null); setConfirmed(false); setAsk(null);
         setReading(true);
         try {
             // 1) Lector dentro del celular o la tablet (gratis, sin claves)
@@ -102,7 +112,7 @@ export const RegistroFotoVehiculo = () => {
                 const local = await readPlateFromPhoto(dataUrl);
                 if (local.plate) {
                     const m = await vehiclePhotoAPI.plateMatch(local.plate).catch(() => null);
-                    result = { ...local, match: m?.data?.match || null };
+                    result = { ...local, match: m?.data?.match || null, registered: m?.data?.registered || null };
                 }
             } catch { /* si el lector no carga, se intenta en el servidor */ }
             // 2) Si no la leyó, lector del servidor (solo si está configurado)
@@ -115,6 +125,7 @@ export const RegistroFotoVehiculo = () => {
             setRead(result || { plate: null });
             setPlate(result?.plate || '');
             setMatch(result?.match || null);
+            setRegistered(result?.registered || null);
             // Si no la leyó, o no está segura, o no tiene forma de placa: se le pregunta a la persona
             if (!result?.plate) setAsk({ reason: 'none', value: '' });
             else if (result.confianza !== 'alta' || !PLATE_OK.test(result.plate)) setAsk({ reason: 'unsure', value: result.plate });
@@ -133,8 +144,10 @@ export const RegistroFotoVehiculo = () => {
             try {
                 const res = await vehiclePhotoAPI.plateMatch(p);
                 setMatch(res.data.match || null);
+                setRegistered(res.data.registered || null);
             } catch {
                 setMatch(null);
+                setRegistered(null);
             } finally {
                 setChecking(false);
             }
@@ -250,7 +263,7 @@ export const RegistroFotoVehiculo = () => {
                                         )}
                                     </div>
                                     {checking ? <p className="text-sm text-muted-foreground flex items-center gap-2"><Loader2 className="w-4 h-4 animate-spin" /> Buscando la placa…</p>
-                                        : <MatchBox match={match} plate={plate.length >= 5 ? plate : null} />}
+                                        : <><RegisteredBox registered={registered} /><MatchBox match={match} plate={plate.length >= 5 ? plate : null} /></>}
                                     <div className="space-y-1">
                                         <Label htmlFor="photo-notes">Nota (opcional)</Label>
                                         <Input id="photo-notes" value={notes} maxLength={300} onChange={(e) => setNotes(e.target.value)} placeholder="Ej: rayón en la puerta trasera" />

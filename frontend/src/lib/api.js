@@ -269,7 +269,8 @@ export const mediaUrl = (path) => (path ? `${BACKEND_URL}${path}` : null);
 
 export const libraryAPI = {
     list: (q, page = 1) => api.get('/quality/library', { params: { q: q || undefined, page } }),
-    get: (orderId) => api.get(`/quality/library/${orderId}`),
+    getPlate: (plate) => api.get(`/quality/library/plate/${encodeURIComponent(plate)}`),
+    addPhotos: (plate, photos, notes) => api.post(`/quality/library/plate/${encodeURIComponent(plate)}/photos`, { photos, notes }, { timeout: 120000 }),
 };
 
 export const vehiclePhotoAPI = {
