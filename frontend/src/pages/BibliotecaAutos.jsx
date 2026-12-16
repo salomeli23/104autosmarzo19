@@ -6,7 +6,7 @@ import { Input } from '../components/ui/input';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from '../components/ui/dialog';
 import { OrderStatusBadge } from '../components/OrderStatusBadge';
 import { toast } from 'sonner';
-import { Library, Search, Loader2, Car, Image as ImageIcon, Video, ChevronLeft, ChevronRight, X, Camera, BadgeCheck, ScanLine, Plus, Clock } from 'lucide-react';
+import { Library, Search, Loader2, Car, Image as ImageIcon, Video, ChevronLeft, ChevronRight, X, Camera, BadgeCheck, ScanLine, Plus, Clock, ZoomIn, ZoomOut, Maximize2 } from 'lucide-react';
 
 const fmt = (iso) => iso ? new Date(iso).toLocaleString('es-CO', { timeZone: 'America/Bogota', day: '2-digit', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit' }) : '';
 const fmtTime = (iso) => iso ? new Date(iso).toLocaleString('es-CO', { timeZone: 'America/Bogota', day: '2-digit', month: 'short', hour: 'numeric', minute: '2-digit' }) : '';
@@ -117,6 +117,167 @@ const PhotoGrid = ({ title, icon: Icon, photos, onOpen }) => photos.length === 0
     </div>
 );
 
+const MAX_ZOOM = 5;
+const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+
+// Foto grande con zoom: pellizco con dos dedos, rueda del mouse o touchpad, doble toque, botones + / −,
+// y arrastrar para moverse cuando está ampliada.
+const ZoomLightbox = ({ list, index, onIndex, onClose }) => {
+    const current = list[index];
+    const [z, setZ] = useState({ s: 1, x: 0, y: 0 });
+    const boxRef = useRef(null);
+    const pointers = useRef(new Map());
+    const gesture = useRef(null);
+    const lastTap = useRef(0);
+
+    useEffect(() => { setZ({ s: 1, x: 0, y: 0 }); }, [index]);
+
+    // Ampliar alrededor de un punto de la pantalla (px, py relativos al centro de la foto)
+    const zoomAt = useCallback((factor, px = 0, py = 0) => {
+        setZ(prev => {
+            const s = clamp(prev.s * factor, 1, MAX_ZOOM);
+            if (s === 1) return { s: 1, x: 0, y: 0 };
+            const k = s / prev.s;
+            return { s, x: px - (px - prev.x) * k, y: py - (py - prev.y) * k };
+        });
+    }, []);
+
+    const center = (cx, cy) => {
+        const r = boxRef.current.getBoundingClientRect();
+        return [cx - (r.left + r.width / 2), cy - (r.top + r.height / 2)];
+    };
+
+    // Rueda o pellizco del touchpad (se registra a mano para poder evitar el desplazamiento de la página)
+    useEffect(() => {
+        const el = boxRef.current;
+        if (!el) return undefined;
+        const onWheel = (e) => {
+            e.preventDefault();
+            const [px, py] = center(e.clientX, e.clientY);
+            zoomAt(Math.exp(-e.deltaY * (e.ctrlKey ? 0.01 : 0.0025)), px, py);
+        };
+        el.addEventListener('wheel', onWheel, { passive: false });
+        return () => el.removeEventListener('wheel', onWheel);
+    }, [zoomAt]);
+
+    // Teclado: flechas, + / − y Esc
+    useEffect(() => {
+        const onKey = (e) => {
+            if (e.key === 'Escape') onClose();
+            else if (e.key === 'ArrowRight' && z.s === 1 && index < list.length - 1) onIndex(index + 1);
+            else if (e.key === 'ArrowLeft' && z.s === 1 && index > 0) onIndex(index - 1);
+            else if (e.key === '+' || e.key === '=') zoomAt(1.5);
+            else if (e.key === '-') zoomAt(1 / 1.5);
+        };
+        window.addEventListener('keydown', onKey);
+        return () => window.removeEventListener('keydown', onKey);
+    }, [index, list.length, onClose, onIndex, zoomAt, z.s]);
+
+    const onPointerDown = (e) => {
+        try { boxRef.current.setPointerCapture(e.pointerId); } catch { /* sin captura igual funciona */ }
+        pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+        const pts = [...pointers.current.values()];
+        if (pts.length === 2) {
+            const [a, b] = pts;
+            gesture.current = { type: 'pinch', d: Math.hypot(a.x - b.x, a.y - b.y), mid: center((a.x + b.x) / 2, (a.y + b.y) / 2), start: z };
+        } else if (pts.length === 1) {
+            gesture.current = { type: 'pan', x: e.clientX, y: e.clientY, start: z, moved: false };
+        }
+    };
+    const onPointerMove = (e) => {
+        if (!pointers.current.has(e.pointerId)) return;
+        pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+        const g = gesture.current;
+        if (!g) return;
+        if (g.type === 'pinch' && pointers.current.size >= 2) {
+            const [a, b] = [...pointers.current.values()];
+            const d = Math.hypot(a.x - b.x, a.y - b.y);
+            const s = clamp(g.start.s * (d / g.d), 1, MAX_ZOOM);
+            const k = s / g.start.s;
+            const [px, py] = g.mid;
+            setZ(s === 1 ? { s: 1, x: 0, y: 0 } : { s, x: px - (px - g.start.x) * k, y: py - (py - g.start.y) * k });
+        } else if (g.type === 'pan') {
+            const dx = e.clientX - g.x;
+            const dy = e.clientY - g.y;
+            if (Math.abs(dx) + Math.abs(dy) > 6) g.moved = true;
+            if (g.start.s > 1) setZ({ ...g.start, x: g.start.x + dx, y: g.start.y + dy });
+        }
+    };
+    const onPointerUp = (e) => {
+        const g = gesture.current;
+        pointers.current.delete(e.pointerId);
+        if (g?.type === 'pan' && pointers.current.size === 0) {
+            const dx = e.clientX - g.x;
+            // Sin zoom, deslizar de lado pasa a la foto anterior o siguiente
+            if (g.start.s === 1 && Math.abs(dx) > 60) {
+                if (dx < 0 && index < list.length - 1) onIndex(index + 1);
+                if (dx > 0 && index > 0) onIndex(index - 1);
+            } else if (!g.moved) {
+                // Doble toque: ampliar o volver al tamaño normal
+                const now = Date.now();
+                if (now - lastTap.current < 300) {
+                    const [px, py] = center(e.clientX, e.clientY);
+                    if (z.s > 1) setZ({ s: 1, x: 0, y: 0 }); else zoomAt(2.5, px, py);
+                    lastTap.current = 0;
+                } else {
+                    lastTap.current = now;
+                }
+            }
+        }
+        if (pointers.current.size < 2 && g?.type === 'pinch') {
+            const rest = [...pointers.current.values()][0];
+            gesture.current = rest ? { type: 'pan', x: rest.x, y: rest.y, start: z, moved: true } : null;
+        } else if (pointers.current.size === 0) {
+            gesture.current = null;
+        }
+    };
+
+    if (!current) return null;
+    const btn = 'rounded-full bg-white/15 hover:bg-white/25 text-white p-2.5 backdrop-blur';
+    return (
+        // pointer-events: auto porque el modal del auto bloquea los toques fuera de él
+        <div className="fixed inset-0 z-[60] bg-black/95 flex flex-col" style={{ pointerEvents: 'auto' }} data-testid="biblioteca-lightbox">
+            <div className="flex items-center justify-between gap-2 p-3 text-white">
+                <span className="text-sm">
+                    {index + 1} / {list.length}
+                    {current.caption && <span className="text-white/70"> · {current.caption}{current.by ? ` · ${current.by}` : ''}</span>}
+                </span>
+                <div className="flex items-center gap-2">
+                    <button type="button" className={btn} onClick={() => zoomAt(1 / 1.5)} disabled={z.s <= 1} aria-label="Alejar" data-testid="lb-zoom-out"><ZoomOut className="w-5 h-5" /></button>
+                    <span className="text-xs w-10 text-center tabular-nums" data-testid="lb-zoom-level">{Math.round(z.s * 100)}%</span>
+                    <button type="button" className={btn} onClick={() => zoomAt(1.5)} disabled={z.s >= MAX_ZOOM} aria-label="Acercar" data-testid="lb-zoom-in"><ZoomIn className="w-5 h-5" /></button>
+                    {z.s > 1 && <button type="button" className={btn} onClick={() => setZ({ s: 1, x: 0, y: 0 })} aria-label="Tamaño normal"><Maximize2 className="w-5 h-5" /></button>}
+                    <button type="button" onClick={onClose} className="ml-1 flex items-center gap-1.5 rounded-full bg-white text-black font-semibold px-4 py-2 hover:bg-white/90" data-testid="lb-close">
+                        <X className="w-5 h-5" /> Cerrar
+                    </button>
+                </div>
+            </div>
+            <div
+                ref={boxRef}
+                className="relative flex-1 overflow-hidden flex items-center justify-center select-none"
+                style={{ touchAction: 'none', cursor: z.s > 1 ? 'grab' : 'zoom-in' }}
+                onPointerDown={onPointerDown}
+                onPointerMove={onPointerMove}
+                onPointerUp={onPointerUp}
+                onPointerCancel={onPointerUp}
+            >
+                <div style={{ transform: `translate(${z.x}px, ${z.y}px) scale(${z.s})`, transition: gesture.current ? 'none' : 'transform 120ms ease-out' }} className="relative">
+                    {/* La miniatura se ve al instante de fondo mientras llega la foto grande */}
+                    <img src={mediaUrl(current.thumb)} alt="" aria-hidden draggable={false} className="absolute inset-0 w-full h-full object-contain blur-sm" />
+                    <img key={current.full} src={mediaUrl(current.full)} alt="Foto" draggable={false} className="relative max-w-[94vw] max-h-[80vh] object-contain" decoding="async" data-testid="lb-image" />
+                </div>
+                {index > 0 && z.s === 1 && (
+                    <button type="button" className={`absolute left-3 ${btn}`} aria-label="Anterior" onPointerDown={(e) => e.stopPropagation()} onClick={() => onIndex(index - 1)}><ChevronLeft className="w-7 h-7" /></button>
+                )}
+                {index < list.length - 1 && z.s === 1 && (
+                    <button type="button" className={`absolute right-3 ${btn}`} aria-label="Siguiente" onPointerDown={(e) => e.stopPropagation()} onClick={() => onIndex(index + 1)}><ChevronRight className="w-7 h-7" /></button>
+                )}
+            </div>
+            <p className="text-center text-xs text-white/60 pb-3">Pellizca, usa la rueda o toca dos veces para ampliar · arrastra para moverte</p>
+        </div>
+    );
+};
+
 export const BibliotecaAutos = () => {
     const [q, setQ] = useState('');
     const [query, setQuery] = useState('');
@@ -203,14 +364,13 @@ export const BibliotecaAutos = () => {
         if (!lightbox) return;
         const { list, index } = lightbox;
         [index - 1, index + 1].forEach(i => list[i] && warmImage(list[i].full));
-        const onKey = (e) => {
-            if (e.key === 'ArrowRight') setLightbox(l => (l && l.index < l.list.length - 1 ? { ...l, index: l.index + 1 } : l));
-            if (e.key === 'ArrowLeft') setLightbox(l => (l && l.index > 0 ? { ...l, index: l.index - 1 } : l));
-            if (e.key === 'Escape') setLightbox(null);
-        };
-        window.addEventListener('keydown', onKey);
-        return () => window.removeEventListener('keydown', onKey);
     }, [lightbox]);
+
+    const closeDetail = () => { openPlate.current = null; setDetail(null); setLightbox(null); };
+    // Al cerrar la foto grande, el mismo toque no debe cerrar también el auto
+    const photoClosedAt = useRef(0);
+    const photoBusy = () => !!lightbox || Date.now() - photoClosedAt.current < 600;
+    const closePhoto = () => { photoClosedAt.current = Date.now(); setLightbox(null); };
 
     const registros = (detail?.registros || []).map(r => ({
         ...r, caption: `${fmtTime(r.at)}${r.added ? ' · agregada' : ''}`,
@@ -290,13 +450,19 @@ export const BibliotecaAutos = () => {
 
             <input ref={addRef} type="file" accept="image/*" capture="environment" multiple className="hidden" onChange={onAddFiles} data-testid="lib-add-input" />
 
-            <Dialog open={!!detail} onOpenChange={(v) => { if (!v) { openPlate.current = null; setDetail(null); setLightbox(null); } }}>
-                <DialogContent className="max-w-3xl max-h-[90vh] overflow-y-auto" data-testid="biblioteca-detail">
+            <Dialog open={!!detail} onOpenChange={(v) => { if (!v && !photoBusy()) closeDetail(); }}>
+                <DialogContent hideClose className="max-w-3xl max-h-[90vh] overflow-y-auto" data-testid="biblioteca-detail"
+                    onEscapeKeyDown={(e) => { if (photoBusy()) e.preventDefault(); }}
+                    onPointerDownOutside={(e) => { if (photoBusy()) e.preventDefault(); }}
+                    onFocusOutside={(e) => e.preventDefault()}>
                     <DialogHeader>
-                        <DialogTitle className="flex items-center gap-2 flex-wrap">
+                        <DialogTitle className="flex items-center gap-2 flex-wrap pr-28">
                             <span className="font-mono">{detail?.plate}</span>
                             {detail?.status && <OrderStatusBadge status={detail.status} />}
                         </DialogTitle>
+                        <Button variant="secondary" size="sm" onClick={closeDetail} className="absolute right-4 top-4 gap-1.5" data-testid="lib-detail-close">
+                            <X className="w-4 h-4" /> Cerrar
+                        </Button>
                         <DialogDescription>
                             {detail && !detail._partial && (detail.services?.length
                                 ? `${[detail.brand, detail.model, detail.color].filter(Boolean).join(' · ')} · ${detail.client_name || ''}`
@@ -360,24 +526,12 @@ export const BibliotecaAutos = () => {
             </Dialog>
 
             {lightbox && current && (
-                <div className="fixed inset-0 z-[60] bg-black/90 flex items-center justify-center p-4" onClick={() => setLightbox(null)} data-testid="biblioteca-lightbox">
-                    <button type="button" className="absolute top-4 right-4 text-white" onClick={() => setLightbox(null)} aria-label="Cerrar"><X className="w-7 h-7" /></button>
-                    {lightbox.index > 0 && (
-                        <button type="button" className="absolute left-3 text-white p-2" aria-label="Anterior" onClick={(e) => { e.stopPropagation(); setLightbox(l => ({ ...l, index: l.index - 1 })); }}><ChevronLeft className="w-9 h-9" /></button>
-                    )}
-                    {/* La miniatura se ve al instante de fondo mientras llega la foto grande */}
-                    <div className="relative max-w-full max-h-full" onClick={(e) => e.stopPropagation()}>
-                        <img src={mediaUrl(current.thumb)} alt="" aria-hidden className="absolute inset-0 w-full h-full object-contain blur-sm" />
-                        <img key={current.full} src={mediaUrl(current.full)} alt="Foto" className="relative max-w-[92vw] max-h-[85vh] object-contain" decoding="async" />
-                    </div>
-                    {lightbox.index < lightbox.list.length - 1 && (
-                        <button type="button" className="absolute right-3 text-white p-2" aria-label="Siguiente" onClick={(e) => { e.stopPropagation(); setLightbox(l => ({ ...l, index: l.index + 1 })); }}><ChevronRight className="w-9 h-9" /></button>
-                    )}
-                    <span className="absolute bottom-4 text-white text-sm text-center">
-                        {lightbox.index + 1} / {lightbox.list.length}
-                        {current.caption && <><br />{current.caption}{current.by ? ` · ${current.by}` : ''}</>}
-                    </span>
-                </div>
+                <ZoomLightbox
+                    list={lightbox.list}
+                    index={lightbox.index}
+                    onIndex={(i) => setLightbox(l => ({ ...l, index: i }))}
+                    onClose={closePhoto}
+                />
             )}
         </div>
     );
