@@ -4,6 +4,7 @@ import { Button } from './ui/button';
 import { CHECKIN_NOTICES, formatCurrency } from '../lib/utils';
 import { SignaturePad } from './SignaturePad';
 import { AlertTriangle, CheckCircle2, Pen } from 'lucide-react';
+import { toast } from 'sonner';
 
 const PAYMENT_LABELS = { efectivo: 'Efectivo', tarjeta: 'Tarjeta', transferencia: 'Transferencia', sin_pago: 'Sin pago' };
 
@@ -35,6 +36,26 @@ export const CheckinConfirmDialog = ({
             setOverFilmNote('');
         }
     }, [open]);
+    // Mientras está abierta no se puede salir por accidente: ni tocando afuera, ni con Esc,
+    // ni con el botón atrás del navegador o del celular, ni cerrando o recargando la pestaña.
+    useEffect(() => {
+        if (!open) return undefined;
+        const warn = () => toast.warning('Termina la confirmación del ingreso o toca "No, corregir" para salir.', { id: 'checkin-lock' });
+        window.history.pushState({ checkinLock: true }, '');
+        const onPop = () => { window.history.pushState({ checkinLock: true }, ''); warn(); };
+        const onUnload = (e) => { e.preventDefault(); e.returnValue = ''; };
+        window.addEventListener('popstate', onPop);
+        window.addEventListener('beforeunload', onUnload);
+        return () => {
+            window.removeEventListener('popstate', onPop);
+            window.removeEventListener('beforeunload', onUnload);
+            if (window.history.state?.checkinLock) window.history.back();
+        };
+    }, [open]);
+    const blockOutside = (e) => {
+        e.preventDefault();
+        toast.warning('Termina la confirmación del ingreso o toca "No, corregir" para salir.', { id: 'checkin-lock' });
+    };
     const questionsDone = !!vehicleType && overFilm !== null && (!overFilm || overFilmNote.trim().length >= 3);
 
     if (!order) return null;
@@ -53,7 +74,8 @@ export const CheckinConfirmDialog = ({
 
     return (
         <Dialog open={open} onOpenChange={onOpenChange}>
-            <DialogContent className="max-w-lg max-h-[90vh] overflow-y-auto" data-testid={`checkin-confirm-step-${step}`}>
+            <DialogContent className="max-w-lg max-h-[90vh] overflow-y-auto" data-testid={`checkin-confirm-step-${step}`}
+                hideClose onPointerDownOutside={blockOutside} onInteractOutside={(e) => e.preventDefault()} onEscapeKeyDown={blockOutside}>
                 {step === 1 ? (
                     <>
                         <DialogHeader>
