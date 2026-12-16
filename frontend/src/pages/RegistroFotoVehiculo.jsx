@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { vehiclePhotoAPI } from '../lib/api';
+import { readPlateFromPhoto } from '../lib/plateOcr';
 import { Card, CardContent } from '../components/ui/card';
 import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
@@ -86,15 +87,27 @@ export const RegistroFotoVehiculo = () => {
         setPhoto(dataUrl); setRead(null); setPlate(''); setMatch(null);
         setReading(true);
         try {
-            const res = await vehiclePhotoAPI.readPlate(dataUrl);
-            setRead(res.data);
-            setPlate(res.data.plate || '');
-            setMatch(res.data.match || null);
-            if (res.data.plate) toast.success(`Placa leída: ${res.data.plate}`);
+            // 1) Lector dentro del celular o la tablet (gratis, sin claves)
+            let result = null;
+            try {
+                const local = await readPlateFromPhoto(dataUrl);
+                if (local.plate) {
+                    const m = await vehiclePhotoAPI.plateMatch(local.plate).catch(() => null);
+                    result = { ...local, match: m?.data?.match || null };
+                }
+            } catch { /* si el lector no carga, se intenta en el servidor */ }
+            // 2) Si no la leyó, lector del servidor (solo si está configurado)
+            if (!result) {
+                try {
+                    const res = await vehiclePhotoAPI.readPlate(dataUrl);
+                    if (res.data.plate) result = res.data;
+                } catch { /* sin lector en el servidor: se escribe a mano */ }
+            }
+            setRead(result || { plate: null });
+            setPlate(result?.plate || '');
+            setMatch(result?.match || null);
+            if (result?.plate) toast.success(`Placa leída: ${result.plate}. Revísala antes de guardar.`);
             else toast.warning('No se pudo leer la placa en la foto. Escríbela a mano.');
-        } catch (error) {
-            const d = error.response?.data?.detail;
-            toast.error(typeof d === 'string' ? d : 'No se pudo leer la placa. Escríbela a mano.');
         } finally {
             setReading(false);
         }
@@ -162,7 +175,7 @@ export const RegistroFotoVehiculo = () => {
                         <img src={photo} alt="Foto del vehículo" className="w-full rounded-lg border object-contain max-h-80 bg-black/30" />
                         <div className="space-y-3">
                             {reading ? (
-                                <div className="flex items-center gap-2 text-muted-foreground"><Loader2 className="w-5 h-5 animate-spin" /> Leyendo la placa…</div>
+                                <div className="flex items-center gap-2 text-muted-foreground"><Loader2 className="w-5 h-5 animate-spin" /> Leyendo la placa… (la primera vez tarda un poco más)</div>
                             ) : (
                                 <>
                                     <div className="space-y-1">
