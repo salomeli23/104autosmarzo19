@@ -9,6 +9,7 @@ import { Dashboard } from './pages/Dashboard';
 import { Appointments } from './pages/Appointments';
 import { CheckIn } from './pages/CheckIn';
 import { PriorizarCheckin } from './pages/PriorizarCheckin';
+import { RegistroFotoVehiculo } from './pages/RegistroFotoVehiculo';
 import { Vehicles } from './pages/Vehicles';
 import { Inspections } from './pages/Inspections';
 import { Assign } from './pages/Assign';
@@ -119,6 +120,14 @@ function AppRoutes() {
                         <Appointments />
                     </ProtectedRoute>
                 } 
+            />
+            <Route
+                path="/registro-foto"
+                element={
+                    <ProtectedRoute allowedRoles={['calidad']}>
+                        <RegistroFotoVehiculo />
+                    </ProtectedRoute>
+                }
             />
             <Route
                 path="/priorizar-checkin"

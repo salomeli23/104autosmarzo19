@@ -1,0 +1,228 @@
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { vehiclePhotoAPI } from '../lib/api';
+import { Card, CardContent } from '../components/ui/card';
+import { Button } from '../components/ui/button';
+import { Input } from '../components/ui/input';
+import { Label } from '../components/ui/label';
+import { toast } from 'sonner';
+import { Camera, Loader2, ScanLine, Link2, AlertTriangle, CheckCircle2, RotateCcw, Save } from 'lucide-react';
+
+const STATUS_LABELS = {
+    agendado: 'Agendado', ingresado: 'Ingresado', en_revision: 'Revisión 360° lista', en_corte: 'En corte',
+    asignado: 'Asignado a técnico', en_proceso: 'En instalación', en_calidad: 'En control de calidad',
+    servicio_completado: 'Servicio completado', terminado_pagado: 'Pagado', entregado: 'Entregado',
+};
+
+// Reduce la foto en el celular antes de enviarla (máx. 1600 px, JPEG)
+const resizePhoto = (file) => new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = reject;
+    reader.onload = () => {
+        const img = new Image();
+        img.onerror = reject;
+        img.onload = () => {
+            const max = 1600;
+            const k = Math.min(1, max / Math.max(img.width, img.height));
+            const c = document.createElement('canvas');
+            c.width = Math.round(img.width * k);
+            c.height = Math.round(img.height * k);
+            c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+            resolve(c.toDataURL('image/jpeg', 0.85));
+        };
+        img.src = reader.result;
+    };
+    reader.readAsDataURL(file);
+});
+
+const MatchBox = ({ match, plate }) => match ? (
+    <div className="rounded-lg border border-emerald-500/40 bg-emerald-500/10 p-3 text-sm space-y-1" data-testid="plate-match">
+        <p className="font-semibold text-emerald-400 flex items-center gap-1.5"><Link2 className="w-4 h-4" /> Vehículo en el sistema: las fotos se vinculan a su 360°</p>
+        <p><span className="font-mono font-bold">{match.plate}</span> · {[match.brand, match.model].filter(Boolean).join(' ')}</p>
+        <p className="text-muted-foreground">{match.client_name} · {STATUS_LABELS[match.status] || match.status} · {match.date}</p>
+        <p className="text-muted-foreground">{match.photos_360} foto(s) en su Revisión 360°</p>
+    </div>
+) : plate ? (
+    <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-sm text-amber-400 flex gap-2" data-testid="plate-no-match">
+        <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+        No hay ningún vehículo con la placa {plate} en el sistema. La foto queda registrada con la placa.
+    </div>
+) : null;
+
+export const RegistroFotoVehiculo = () => {
+    const fileRef = useRef(null);
+    const [photo, setPhoto] = useState(null);
+    const [reading, setReading] = useState(false);
+    const [read, setRead] = useState(null); // { plate, confianza, marca, color }
+    const [plate, setPlate] = useState('');
+    const [match, setMatch] = useState(null);
+    const [checking, setChecking] = useState(false);
+    const [notes, setNotes] = useState('');
+    const [saving, setSaving] = useState(false);
+    const [records, setRecords] = useState([]);
+
+    const loadRecords = useCallback(async () => {
+        try {
+            const res = await vehiclePhotoAPI.listPhotos();
+            setRecords(res.data || []);
+        } catch { /* el aviso amable lo muestra la app */ }
+    }, []);
+    useEffect(() => { loadRecords(); }, [loadRecords]);
+
+    const reset = () => {
+        setPhoto(null); setRead(null); setPlate(''); setMatch(null); setNotes('');
+        if (fileRef.current) fileRef.current.value = '';
+    };
+
+    const onFile = async (e) => {
+        const file = e.target.files?.[0];
+        if (!file) return;
+        let dataUrl;
+        try {
+            dataUrl = await resizePhoto(file);
+        } catch {
+            toast.error('No se pudo abrir la foto');
+            return;
+        }
+        setPhoto(dataUrl); setRead(null); setPlate(''); setMatch(null);
+        setReading(true);
+        try {
+            const res = await vehiclePhotoAPI.readPlate(dataUrl);
+            setRead(res.data);
+            setPlate(res.data.plate || '');
+            setMatch(res.data.match || null);
+            if (res.data.plate) toast.success(`Placa leída: ${res.data.plate}`);
+            else toast.warning('No se pudo leer la placa en la foto. Escríbela a mano.');
+        } catch (error) {
+            const d = error.response?.data?.detail;
+            toast.error(typeof d === 'string' ? d : 'No se pudo leer la placa. Escríbela a mano.');
+        } finally {
+            setReading(false);
+        }
+    };
+
+    // Si se corrige la placa a mano, se vuelve a buscar el vehículo
+    useEffect(() => {
+        const p = plate.replace(/[^A-Z0-9]/g, '');
+        if (!photo || p.length < 5 || (read && p === read.plate)) return undefined;
+        const t = setTimeout(async () => {
+            setChecking(true);
+            try {
+                const res = await vehiclePhotoAPI.plateMatch(p);
+                setMatch(res.data.match || null);
+            } catch {
+                setMatch(null);
+            } finally {
+                setChecking(false);
+            }
+        }, 500);
+        return () => clearTimeout(t);
+    }, [plate, photo, read]);
+
+    const save = async () => {
+        const p = plate.replace(/[^A-Z0-9]/g, '');
+        if (p.length < 5) { toast.error('Escribe la placa del vehículo'); return; }
+        setSaving(true);
+        try {
+            const res = await vehiclePhotoAPI.registerPhoto(photo, p, notes.trim() || null);
+            toast.success(res.data.linked
+                ? `Foto registrada y vinculada a la Revisión 360° de ${p}`
+                : `Foto registrada con la placa ${p}`);
+            reset();
+            loadRecords();
+        } catch (error) {
+            const d = error.response?.data?.detail;
+            toast.error(typeof d === 'string' ? d : 'No se pudo guardar el registro');
+        } finally {
+            setSaving(false);
+        }
+    };
+
+    return (
+        <div className="space-y-6" data-testid="registro-foto-page">
+            <div>
+                <h1 className="font-heading text-3xl font-bold flex items-center gap-2"><Camera className="w-7 h-7 text-primary" /> Registrar vehículo con foto</h1>
+                <p className="text-muted-foreground mt-1">Toma una foto donde se vea la placa. La app la lee y, si el vehículo ya está en el sistema, agrega la foto a su Revisión 360°.</p>
+            </div>
+
+            <input ref={fileRef} type="file" accept="image/*" capture="environment" className="hidden" onChange={onFile} data-testid="vehicle-photo-input" />
+
+            {!photo ? (
+                <Card>
+                    <CardContent className="p-8 flex flex-col items-center gap-4 text-center">
+                        <div className="w-20 h-20 rounded-full bg-primary/15 flex items-center justify-center"><Camera className="w-10 h-10 text-primary" /></div>
+                        <Button size="lg" className="gap-2" onClick={() => fileRef.current?.click()} data-testid="take-photo-btn">
+                            <Camera className="w-5 h-5" /> Tomar foto del vehículo
+                        </Button>
+                        <p className="text-xs text-muted-foreground">Toma la foto de frente o de atrás, con la placa completa y sin reflejos.</p>
+                    </CardContent>
+                </Card>
+            ) : (
+                <Card>
+                    <CardContent className="p-4 grid gap-4 md:grid-cols-2">
+                        <img src={photo} alt="Foto del vehículo" className="w-full rounded-lg border object-contain max-h-80 bg-black/30" />
+                        <div className="space-y-3">
+                            {reading ? (
+                                <div className="flex items-center gap-2 text-muted-foreground"><Loader2 className="w-5 h-5 animate-spin" /> Leyendo la placa…</div>
+                            ) : (
+                                <>
+                                    <div className="space-y-1">
+                                        <Label htmlFor="plate-input" className="flex items-center gap-1.5"><ScanLine className="w-4 h-4" /> Placa</Label>
+                                        <Input id="plate-input" value={plate} maxLength={8}
+                                            onChange={(e) => setPlate(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ''))}
+                                            placeholder="ABC123" className="font-mono text-2xl tracking-widest h-12 uppercase" data-testid="plate-input" />
+                                        {read && (
+                                            <p className="text-xs text-muted-foreground">
+                                                {read.plate ? `Leída con confianza ${read.confianza}` : 'No se leyó: escríbela'}
+                                                {[read.marca, read.color].filter(Boolean).length ? ` · ${[read.marca, read.color].filter(Boolean).join(' · ')}` : ''}
+                                                {read.plate ? '. Revísala y corrígela si hace falta.' : ''}
+                                            </p>
+                                        )}
+                                    </div>
+                                    {checking ? <p className="text-sm text-muted-foreground flex items-center gap-2"><Loader2 className="w-4 h-4 animate-spin" /> Buscando la placa…</p>
+                                        : <MatchBox match={match} plate={plate.length >= 5 ? plate : null} />}
+                                    <div className="space-y-1">
+                                        <Label htmlFor="photo-notes">Nota (opcional)</Label>
+                                        <Input id="photo-notes" value={notes} maxLength={300} onChange={(e) => setNotes(e.target.value)} placeholder="Ej: rayón en la puerta trasera" />
+                                    </div>
+                                    <div className="flex gap-2">
+                                        <Button variant="outline" className="gap-2" onClick={() => fileRef.current?.click()} disabled={saving}>
+                                            <RotateCcw className="w-4 h-4" /> Otra foto
+                                        </Button>
+                                        <Button className="flex-1 gap-2" onClick={save} disabled={saving || plate.length < 5} data-testid="save-photo-btn">
+                                            {saving ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
+                                            {match ? 'Registrar y vincular al 360°' : 'Registrar foto'}
+                                        </Button>
+                                    </div>
+                                </>
+                            )}
+                        </div>
+                    </CardContent>
+                </Card>
+            )}
+
+            <div className="space-y-2">
+                <h2 className="font-heading text-lg">Registrados hoy ({records.length})</h2>
+                {records.length === 0 ? (
+                    <p className="text-sm text-muted-foreground">Todavía no hay fotos registradas hoy.</p>
+                ) : (
+                    <div className="grid gap-3 grid-cols-2 sm:grid-cols-3 lg:grid-cols-5">
+                        {records.map(r => (
+                            <Card key={r.id} className="overflow-hidden">
+                                {r.thumb && <img src={r.thumb} alt={r.plate} className="w-full h-24 object-cover" />}
+                                <CardContent className="p-2 text-xs space-y-0.5">
+                                    <p className="font-mono font-bold text-sm">{r.plate}</p>
+                                    <p className={r.order_id ? 'text-emerald-400 flex items-center gap-1' : 'text-muted-foreground'}>
+                                        {r.order_id ? <><CheckCircle2 className="w-3 h-3" /> Vinculada al 360°</> : 'Sin vehículo en el sistema'}
+                                    </p>
+                                    <p className="text-muted-foreground">{new Date(r.created_at).toLocaleTimeString('es-CO', { hour: 'numeric', minute: '2-digit' })} · {r.taken_by_name}</p>
+                                </CardContent>
+                            </Card>
+                        ))}
+                    </div>
+                )}
+            </div>
+        </div>
+    );
+};
+
+export default RegistroFotoVehiculo;

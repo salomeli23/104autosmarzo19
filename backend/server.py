@@ -6462,6 +6462,156 @@ async def _read_roll_box(photo: str) -> dict:
     return data
 
 
+# ==================== CALIDAD · registrar vehículo con una foto (lectura de placa) ====================
+PLATE_PHOTO_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "placa": {"type": ["string", "null"], "description": "Placa tal como se lee, solo letras y números, o null si no se ve"},
+        "tipo": {"type": "string", "enum": ["carro", "moto", "desconocido"]},
+        "marca": {"type": ["string", "null"], "description": "Marca del vehículo si se reconoce"},
+        "color": {"type": ["string", "null"]},
+        "confianza": {"type": "string", "enum": ["alta", "media", "baja"]},
+    },
+    "required": ["placa", "tipo", "marca", "color", "confianza"],
+    "additionalProperties": False,
+}
+PLATE_PHOTO_PROMPT = (
+    "Esta es la foto de un vehículo tomada en un taller en Colombia. Lee la placa (matrícula). "
+    "Las placas de carro en Colombia tienen 3 letras y 3 números (ABC123); las de moto, 3 letras, 2 números y una letra "
+    "(ABC12D). Devuelve la placa solo con letras y números, en mayúsculas, sin espacios ni guiones. "
+    "Si la placa no se ve o no se puede leer con seguridad, deja `placa` en null; no la inventes. "
+    "Indica también la marca y el color del vehículo si se reconocen, y qué tan seguro estás de la placa."
+)
+
+
+def _plate_rx(compact: str) -> dict:
+    return {"$regex": "^[\\s.-]*" + "[\\s.-]*".join(re.escape(c) for c in compact) + "[\\s.-]*$", "$options": "i"}
+
+
+async def _order_for_plate(plate: str) -> Optional[dict]:
+    """La orden de esa placa a la que se vinculan las fotos: la activa más reciente; si no hay, la última."""
+    compact = re.sub(r"[^A-Z0-9]", "", (plate or "").upper())
+    if len(compact) < 5:
+        return None
+    proj = {"_id": 0, "id": 1, "plate": 1, "client_name": 1, "brand": 1, "model": 1, "status": 1, "date": 1,
+            "order_code": 1, "inspection_photos": 1, "profile_photo_url": 1}
+    closed = [OrderStatus.DESISTIMIENTO.value, OrderStatus.ENTREGADO.value]
+    order = await db.orders.find_one({"plate": _plate_rx(compact), "status": {"$nin": closed}}, proj, sort=[("created_at", -1)])
+    if not order:
+        order = await db.orders.find_one({"plate": _plate_rx(compact), "status": {"$ne": OrderStatus.DESISTIMIENTO.value}},
+                                         proj, sort=[("created_at", -1)])
+    return order
+
+
+def _order_match(order: Optional[dict]) -> Optional[dict]:
+    if not order:
+        return None
+    return {"order_id": order["id"], "plate": order.get("plate"), "client_name": order.get("client_name"),
+            "brand": order.get("brand"), "model": order.get("model"), "status": order.get("status"),
+            "date": order.get("date"), "order_code": order.get("order_code"),
+            "photos_360": len(order.get("inspection_photos") or [])}
+
+
+class PlatePhoto(BaseModel):
+    photo: str  # data URL de la foto del vehículo
+
+
+class VehiclePhotoRecord(BaseModel):
+    photo: str
+    plate: str
+    notes: Optional[str] = None
+
+
+@api_router.post("/quality/read-plate")
+async def quality_read_plate(data: PlatePhoto, current_user: dict = Depends(require_roles([UserRole.CALIDAD]))):
+    """Calidad toma la foto del vehículo: se lee la placa y se dice si ya hay un vehículo con esa placa."""
+    if not os.environ.get("ANTHROPIC_API_KEY"):
+        raise HTTPException(status_code=503, detail="La lectura automática de la placa no está configurada. Escríbela a mano.")
+    jpeg = await asyncio.to_thread(_compress_data_url_image, data.photo, 1568, 85)
+    if not jpeg:
+        raise HTTPException(status_code=400, detail="La foto no es válida")
+    import anthropic
+    client = anthropic.AsyncAnthropic()
+    try:
+        response = await client.beta.messages.create(
+            model=ROLL_BOX_MODEL,
+            max_tokens=1024,
+            betas=["server-side-fallback-2026-07-01"],
+            fallbacks="default",
+            output_config={"format": {"type": "json_schema", "schema": PLATE_PHOTO_SCHEMA}},
+            messages=[{"role": "user", "content": [
+                {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg",
+                                             "data": base64.b64encode(jpeg).decode("ascii")}},
+                {"type": "text", "text": PLATE_PHOTO_PROMPT},
+            ]}],
+        )
+    except anthropic.RateLimitError:
+        raise HTTPException(status_code=429, detail="El lector de placas está ocupado. Intenta en un momento.")
+    except anthropic.APIStatusError as e:
+        logger.error(f"[plate] Claude API error {e.status_code}: {e.message}")
+        raise HTTPException(status_code=502, detail="No se pudo leer la placa. Escríbela a mano.")
+    except anthropic.APIConnectionError:
+        raise HTTPException(status_code=502, detail="No hay conexión con el lector de placas. Escríbela a mano.")
+    if response.stop_reason == "refusal":
+        raise HTTPException(status_code=422, detail="No se pudo leer esta foto. Escribe la placa a mano.")
+    text = next((b.text for b in response.content if b.type == "text"), "")
+    try:
+        read = json.loads(text)
+    except Exception:
+        raise HTTPException(status_code=502, detail="No se pudo interpretar la lectura de la placa")
+    plate = re.sub(r"[^A-Z0-9]", "", str(read.get("placa") or "").upper()) or None
+    match = _order_match(await _order_for_plate(plate)) if plate else None
+    return {"plate": plate, "tipo": read.get("tipo"), "marca": read.get("marca"), "color": read.get("color"),
+            "confianza": read.get("confianza"), "match": match}
+
+
+@api_router.get("/quality/plate-match/{plate}")
+async def quality_plate_match(plate: str, current_user: dict = Depends(require_roles([UserRole.CALIDAD]))):
+    """Si se corrige la placa a mano: el vehículo del sistema con esa placa (o null)."""
+    return {"match": _order_match(await _order_for_plate(plate))}
+
+
+@api_router.post("/quality/vehicle-photos")
+async def quality_register_vehicle_photo(data: VehiclePhotoRecord, current_user: dict = Depends(require_roles([UserRole.CALIDAD]))):
+    """Deja registrada la foto del vehículo con su placa. Si hay un vehículo con esa placa en el sistema,
+    la foto se agrega a las fotos de su Revisión 360°."""
+    plate = re.sub(r"[^A-Z0-9]", "", (data.plate or "").upper())
+    if len(plate) < 5 or len(plate) > 8:
+        raise HTTPException(status_code=400, detail="Escribe una placa válida (ej: ABC123)")
+    jpeg = await asyncio.to_thread(_compress_data_url_image, data.photo, 1280, 70)
+    thumb = await asyncio.to_thread(_compress_data_url_image, data.photo, 320, 60)
+    if not jpeg:
+        raise HTTPException(status_code=400, detail="La foto no es válida")
+    photo_url = "data:image/jpeg;base64," + base64.b64encode(jpeg).decode("ascii")
+    order = await _order_for_plate(plate)
+    now = datetime.now(timezone.utc).isoformat()
+    record = {
+        "id": str(uuid.uuid4()), "plate": plate, "photo": photo_url,
+        "thumb": "data:image/jpeg;base64," + base64.b64encode(thumb).decode("ascii") if thumb else None,
+        "notes": (data.notes or "").strip()[:300] or None,
+        "order_id": order["id"] if order else None,
+        "taken_by": current_user["id"], "taken_by_name": current_user.get("name"),
+        "created_at": now, "date": get_colombia_time().strftime("%Y-%m-%d"),
+    }
+    await db.vehicle_photo_records.insert_one(dict(record))
+    if order:
+        update = {"$push": {"inspection_photos": photo_url}, "$set": {"updated_at": now}}
+        if not order.get("profile_photo_url"):
+            update["$set"]["profile_photo_url"] = photo_url
+        await db.orders.update_one({"id": order["id"]}, update)
+        await log_order_history(order["id"], "FOTO_REGISTRO_CALIDAD", order.get("status"), order.get("status"),
+                                current_user["id"], current_user.get("name"), {"record_id": record["id"]})
+    return {"id": record["id"], "plate": plate, "linked": bool(order), "match": _order_match(await _order_for_plate(plate)) if order else None}
+
+
+@api_router.get("/quality/vehicle-photos")
+async def quality_list_vehicle_photos(date: Optional[str] = None, current_user: dict = Depends(require_roles([UserRole.CALIDAD]))):
+    """Registros de fotos del día (miniaturas)."""
+    day = date or get_colombia_time().strftime("%Y-%m-%d")
+    rows = await db.vehicle_photo_records.find({"date": day}, {"_id": 0, "photo": 0}).sort("created_at", -1).to_list(300)
+    return rows
+
+
 class RollBoxRead(BaseModel):
     photo: str  # data URL de la foto de la caja
 

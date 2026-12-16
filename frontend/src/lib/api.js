@@ -264,6 +264,13 @@ export const legacyNotificationsAPI = {
     markRead: (id) => api.put(`/alerts/${id}/read`),
 };
 
+export const vehiclePhotoAPI = {
+    readPlate: (photo) => api.post('/quality/read-plate', { photo }, { timeout: 90000 }),
+    plateMatch: (plate) => api.get(`/quality/plate-match/${encodeURIComponent(plate)}`),
+    registerPhoto: (photo, plate, notes) => api.post('/quality/vehicle-photos', { photo, plate, notes }, { timeout: 60000 }),
+    listPhotos: (date) => api.get('/quality/vehicle-photos', { params: date ? { date } : {} }),
+};
+
 export const inspectionsAPI = {
     create: (data) => api.post('/orders/inspection', {
         order_id: data.vehicle_id,
