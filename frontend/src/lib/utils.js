@@ -86,6 +86,7 @@ export const SERVICE_LABELS = {
 };
 
 export const ORDER_STATUS_LABELS = {
+    registrado: 'Registrado por Calidad',
     agendado: 'Agendado',
     ingresado: 'Ingresado',
     en_revision: 'Técnico por Asignar',

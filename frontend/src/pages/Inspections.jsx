@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { ordersAPI, inspectionsAPI } from '../lib/api';import { Card, CardContent, CardHeader, CardTitle } from '../components/ui/card';
+import { ordersAPI, inspectionsAPI, vehiclePhotoAPI } from '../lib/api';import { Card, CardContent, CardHeader, CardTitle } from '../components/ui/card';
 import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
 import { Label } from '../components/ui/label';
@@ -77,6 +77,33 @@ export const Inspections = () => {
         setSearchParams({}, { replace: true });
     }, [orderParam, loading, orders, setSearchParams]);
 
+    // Revisión 360° de un vehículo registrado con foto por Calidad (?registro=<id>)
+    const registroParam = searchParams.get('registro');
+    useEffect(() => {
+        if (!registroParam) return;
+        (async () => {
+            try {
+                const { data } = await vehiclePhotoAPI.getRecord(registroParam);
+                const m = data.match || {};
+                setSelectedOrder({
+                    id: `registro-${data.id}`,
+                    registro_id: data.id,
+                    plate: data.plate,
+                    brand: m.brand || '', model: m.model || '', year: '', color: '',
+                    client_name: m.client_name || 'Vehículo registrado por Calidad',
+                    client_phone: m.client_name ? (m.order_code || '') : (m.order_id ? '' : 'Sin servicio de hoy por ahora'),
+                    status: m.status || 'registrado',
+                });
+                setStep(2);
+                setDialogOpen(true);
+            } catch {
+                toast.error('No se encontró el registro del vehículo');
+            } finally {
+                setSearchParams({}, { replace: true });
+            }
+        })();
+    }, [registroParam, setSearchParams]);
+
     const handleItemChange = (index, field, value) => {
         setInspectionItems(prev => {
             const updated = [...prev];
@@ -97,6 +124,24 @@ export const Inspections = () => {
         }
 
         setSubmitting(true);
+        if (selectedOrder.registro_id) {
+            try {
+                await vehiclePhotoAPI.uploadRecordVideo(selectedOrder.registro_id, video.blob);
+                const { data } = await vehiclePhotoAPI.saveRecord360(selectedOrder.registro_id, photos, generalNotes);
+                toast.success(data.linked
+                    ? `Revisión 360° de ${selectedOrder.plate} guardada y vinculada al servicio de hoy`
+                    : `Revisión 360° de ${selectedOrder.plate} guardada. Se vincula sola si hoy se agenda o ingresa este vehículo.`);
+                setDialogOpen(false);
+                resetForm();
+                fetchOrders();
+            } catch (error) {
+                const d = error.response?.data?.detail;
+                toast.error(typeof d === 'string' ? d : 'Error al guardar la revisión');
+            } finally {
+                setSubmitting(false);
+            }
+            return;
+        }
         try {
             const { data: uploaded } = await inspectionsAPI.uploadVideo(selectedOrder.id, video.blob);
             await inspectionsAPI.create({

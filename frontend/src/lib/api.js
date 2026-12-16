@@ -277,6 +277,14 @@ export const vehiclePhotoAPI = {
     plateMatch: (plate) => api.get(`/quality/plate-match/${encodeURIComponent(plate)}`),
     registerPhoto: (photo, plate, notes) => api.post('/quality/vehicle-photos', { photo, plate, notes }, { timeout: 60000 }),
     listPhotos: (date) => api.get('/quality/vehicle-photos', { params: date ? { date } : {} }),
+    getRecord: (id) => api.get(`/quality/vehicle-photos/${id}`),
+    uploadRecordVideo: (id, blob) => {
+        const form = new FormData();
+        const ext = blob.type.includes('mp4') ? 'mp4' : 'webm';
+        form.append('file', blob, `revision360.${ext}`);
+        return api.post(`/quality/vehicle-photos/${id}/video`, form, { headers: { 'Content-Type': 'multipart/form-data' }, timeout: 120000 });
+    },
+    saveRecord360: (id, photos, notes) => api.post(`/quality/vehicle-photos/${id}/360`, { photos, notes }, { timeout: 120000 }),
 };
 
 export const inspectionsAPI = {

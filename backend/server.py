@@ -2066,6 +2066,10 @@ async def create_order(order: OrderCreate, current_user: dict = Depends(require_
         except Exception as _e:
             logger.warning(f"[discount] no se pudo incrementar uso de {disc_doc.get('code')}: {_e}")
     
+    try:
+        await _link_records_to_order(order_doc["id"], current_user)
+    except Exception as e:
+        logger.error(f"[calidad] vincular registros a la cita {order_doc.get('id')}: {e}")
     return OrderResponse(**{k: v for k, v in order_doc.items() if k != "_id"})
 
 async def _advisor_orders_filter(user: dict) -> Optional[dict]:
@@ -2962,6 +2966,12 @@ async def approve_ingreso(data: IngresoApproval, current_user: dict = Depends(re
     except Exception as e:
         logger.error(f"[accesorios] solicitud al aprobar ingreso {data.order_id}: {e}")
 
+    # Fotos y Revisión 360° que Calidad ya registró hoy para esta placa
+    try:
+        await _link_records_to_order(data.order_id, current_user)
+    except Exception as e:
+        logger.error(f"[calidad] vincular registros al ingreso {data.order_id}: {e}")
+
     if data.over_existing_film:
         film_msg = (f"{order['plate']} · {'Camioneta' if data.vehicle_type == 'camioneta' else 'Auto'}: el material va ENCIMA "
                     f"de un vidrio con material o de otro color. {film_note}")
@@ -3040,7 +3050,8 @@ async def save_inspection(data: InspectionData, current_user: dict = Depends(req
         raise HTTPException(status_code=400, detail="La orden debe estar en estado INGRESADO")
     
     update_data = {
-        "inspection_photos": data.photos,
+        # Conserva las fotos que Calidad ya había registrado para este vehículo
+        "inspection_photos": (order.get("inspection_photos") or []) + list(data.photos or []),
         "inspection_video_url": data.video_url,
         "inspection_notes": data.notes,
         "status": OrderStatus.EN_REVISION.value,
@@ -6488,19 +6499,17 @@ def _plate_rx(compact: str) -> dict:
     return {"$regex": "^[\\s.-]*" + "[\\s.-]*".join(re.escape(c) for c in compact) + "[\\s.-]*$", "$options": "i"}
 
 
-async def _order_for_plate(plate: str) -> Optional[dict]:
-    """La orden de esa placa a la que se vinculan las fotos: la activa más reciente; si no hay, la última."""
+async def _order_for_plate(plate: str, day: Optional[str] = None) -> Optional[dict]:
+    """El servicio de esa placa del mismo día (fecha de la cita = hoy en Colombia, o el día indicado).
+    Si no hay servicio ese día, no se vincula."""
     compact = re.sub(r"[^A-Z0-9]", "", (plate or "").upper())
     if len(compact) < 5:
         return None
+    day = day or get_colombia_time().strftime("%Y-%m-%d")
     proj = {"_id": 0, "id": 1, "plate": 1, "client_name": 1, "brand": 1, "model": 1, "status": 1, "date": 1,
-            "order_code": 1, "inspection_photos": 1, "profile_photo_url": 1}
-    closed = [OrderStatus.DESISTIMIENTO.value, OrderStatus.ENTREGADO.value]
-    order = await db.orders.find_one({"plate": _plate_rx(compact), "status": {"$nin": closed}}, proj, sort=[("created_at", -1)])
-    if not order:
-        order = await db.orders.find_one({"plate": _plate_rx(compact), "status": {"$ne": OrderStatus.DESISTIMIENTO.value}},
-                                         proj, sort=[("created_at", -1)])
-    return order
+            "order_code": 1, "inspection_photos": 1, "profile_photo_url": 1, "inspection_at": 1}
+    return await db.orders.find_one({"plate": _plate_rx(compact), "date": day,
+                                     "status": {"$ne": OrderStatus.DESISTIMIENTO.value}}, proj, sort=[("created_at", -1)])
 
 
 def _order_match(order: Optional[dict]) -> Optional[dict]:
@@ -6509,7 +6518,8 @@ def _order_match(order: Optional[dict]) -> Optional[dict]:
     return {"order_id": order["id"], "plate": order.get("plate"), "client_name": order.get("client_name"),
             "brand": order.get("brand"), "model": order.get("model"), "status": order.get("status"),
             "date": order.get("date"), "order_code": order.get("order_code"),
-            "photos_360": len(order.get("inspection_photos") or [])}
+            "photos_360": len(order.get("inspection_photos") or []),
+            "has_360": bool(order.get("inspection_at"))}
 
 
 class PlatePhoto(BaseModel):
@@ -6583,25 +6593,148 @@ async def quality_register_vehicle_photo(data: VehiclePhotoRecord, current_user:
     if not jpeg:
         raise HTTPException(status_code=400, detail="La foto no es válida")
     photo_url = "data:image/jpeg;base64," + base64.b64encode(jpeg).decode("ascii")
-    order = await _order_for_plate(plate)
     now = datetime.now(timezone.utc).isoformat()
     record = {
         "id": str(uuid.uuid4()), "plate": plate, "photo": photo_url,
         "thumb": "data:image/jpeg;base64," + base64.b64encode(thumb).decode("ascii") if thumb else None,
         "notes": (data.notes or "").strip()[:300] or None,
-        "order_id": order["id"] if order else None,
+        "order_id": None,
         "taken_by": current_user["id"], "taken_by_name": current_user.get("name"),
         "created_at": now, "date": get_colombia_time().strftime("%Y-%m-%d"),
     }
     await db.vehicle_photo_records.insert_one(dict(record))
+    order = await _order_for_plate(plate)
     if order:
-        update = {"$push": {"inspection_photos": photo_url}, "$set": {"updated_at": now}}
+        await _link_records_to_order(order["id"], current_user)
+    match = _order_match(await _order_for_plate(plate)) if order else None
+    return {"id": record["id"], "plate": plate, "linked": bool(order), "match": match}
+
+
+async def _link_records_to_order(order_id: str, user: Optional[dict] = None) -> int:
+    """Vincula al servicio los registros de Calidad de la misma placa y del mismo día:
+    - la foto de cada registro nuevo pasa a la Revisión 360° del servicio;
+    - si el registro tiene su propia Revisión 360° (fotos, notas y video): cuando el servicio ya está ingresado y
+      sin revisión, esa revisión queda como la del servicio (pasa a EN_REVISION); si el servicio ya tenía revisión,
+      solo se agregan las fotos; si todavía no ha ingresado, se aplica en su check-in."""
+    order = await db.orders.find_one({"id": order_id}, {"_id": 0, "id": 1, "plate": 1, "date": 1, "status": 1,
+                                                        "inspection_at": 1, "profile_photo_url": 1})
+    if not order or not order.get("date") or order.get("status") == OrderStatus.DESISTIMIENTO.value:
+        return 0
+    compact = re.sub(r"[^A-Z0-9]", "", (order.get("plate") or "").upper())
+    if len(compact) < 5:
+        return 0
+    recs = await db.vehicle_photo_records.find(
+        {"plate": compact, "date": order["date"],
+         "$or": [{"order_id": None}, {"order_id": order_id, "inspection.at": {"$ne": None}, "inspection_linked": {"$ne": True}}]},
+        {"_id": 0}).sort("created_at", 1).to_list(50)
+    if not recs:
+        return 0
+    now = datetime.now(timezone.utc).isoformat()
+    by_id = (user or {}).get("id") or recs[-1].get("taken_by")
+    by_name = (user or {}).get("name") or recs[-1].get("taken_by_name")
+    new_recs = [r for r in recs if not r.get("order_id")]
+    photos: List[str] = [r["photo"] for r in new_recs]
+    with_360 = [r for r in recs if (r.get("inspection") or {}).get("at")]
+    is_ingresado = order.get("status") == OrderStatus.INGRESADO.value
+    apply_360 = None
+    done_360: List[str] = []
+    if with_360 and (order.get("inspection_at") or is_ingresado):
+        for r in with_360:
+            photos.extend(r["inspection"].get("photos") or [])
+            done_360.append(r["id"])
+        if not order.get("inspection_at"):
+            apply_360 = with_360[-1]
+    update: Dict[str, Any] = {"$set": {"updated_at": now}}
+    if photos:
+        update["$push"] = {"inspection_photos": {"$each": photos}}
         if not order.get("profile_photo_url"):
-            update["$set"]["profile_photo_url"] = photo_url
-        await db.orders.update_one({"id": order["id"]}, update)
-        await log_order_history(order["id"], "FOTO_REGISTRO_CALIDAD", order.get("status"), order.get("status"),
-                                current_user["id"], current_user.get("name"), {"record_id": record["id"]})
-    return {"id": record["id"], "plate": plate, "linked": bool(order), "match": _order_match(await _order_for_plate(plate)) if order else None}
+            update["$set"]["profile_photo_url"] = photos[0]
+    if apply_360:
+        insp = apply_360["inspection"]
+        video = await db.inspection_videos.find_one({"order_id": f"reg:{apply_360['id']}"}, {"_id": 0})
+        if video:
+            await db.inspection_videos.update_one({"order_id": order_id}, {"$set": {**video, "order_id": order_id}}, upsert=True)
+        update["$set"].update({
+            "inspection_video_url": f"/orders/{order_id}/inspection-video" if video else None,
+            "inspection_notes": insp.get("notes") or "",
+            "status": OrderStatus.EN_REVISION.value,
+            "inspection_at": insp["at"],
+        })
+    if not photos and not apply_360 and not new_recs:
+        return 0
+    await db.orders.update_one({"id": order_id}, update)
+    if new_recs:
+        await db.vehicle_photo_records.update_many({"id": {"$in": [r["id"] for r in new_recs]}},
+                                                   {"$set": {"order_id": order_id, "linked_at": now}})
+    if done_360:
+        await db.vehicle_photo_records.update_many({"id": {"$in": done_360}}, {"$set": {"inspection_linked": True}})
+    await log_order_history(order_id, "FOTO_REGISTRO_CALIDAD", order.get("status"),
+                            OrderStatus.EN_REVISION.value if apply_360 else order.get("status"),
+                            by_id, by_name, {"records": len(recs), "revision_360": bool(apply_360)})
+    if apply_360:
+        await create_alert("coordinador", AlertType.NUEVO_INGRESO, "Vehículo listo para asignación",
+                           f"Inspección 360° completada para {order['plate']}", order_id)
+    return len(recs)
+
+
+class RecordInspection(BaseModel):
+    photos: List[str] = []
+    notes: Optional[str] = None
+
+
+@api_router.get("/quality/vehicle-photos/{record_id}")
+async def quality_get_vehicle_record(record_id: str, current_user: dict = Depends(require_roles([UserRole.CALIDAD]))):
+    rec = await db.vehicle_photo_records.find_one({"id": record_id}, {"_id": 0, "photo": 0, "inspection.photos": 0})
+    if not rec:
+        raise HTTPException(status_code=404, detail="Registro no encontrado")
+    order = await _order_for_plate(rec["plate"], rec.get("date"))
+    rec["match"] = _order_match(order)
+    return rec
+
+
+@api_router.post("/quality/vehicle-photos/{record_id}/video")
+async def quality_record_video(record_id: str, file: UploadFile = File(...),
+                               current_user: dict = Depends(require_roles([UserRole.CALIDAD]))):
+    if not await db.vehicle_photo_records.find_one({"id": record_id}, {"_id": 0, "id": 1}):
+        raise HTTPException(status_code=404, detail="Registro no encontrado")
+    data = await file.read()
+    if not data:
+        raise HTTPException(status_code=400, detail="El video está vacío")
+    if len(data) > MAX_INSPECTION_VIDEO_BYTES:
+        raise HTTPException(status_code=413, detail="El video supera el tamaño máximo (15 MB)")
+    await db.inspection_videos.update_one({"order_id": f"reg:{record_id}"}, {"$set": {
+        "order_id": f"reg:{record_id}", "data": BsonBinary(data), "content_type": file.content_type or "video/webm",
+        "size": len(data), "uploaded_by": current_user["id"], "created_at": datetime.now(timezone.utc).isoformat()}},
+        upsert=True)
+    return {"ok": True}
+
+
+@api_router.post("/quality/vehicle-photos/{record_id}/360")
+async def quality_record_inspection(record_id: str, data: RecordInspection,
+                                    current_user: dict = Depends(require_roles([UserRole.CALIDAD]))):
+    """Revisión 360° de un vehículo registrado con foto. Si hay un servicio de esa placa del mismo día, se vincula."""
+    rec = await db.vehicle_photo_records.find_one({"id": record_id}, {"_id": 0, "id": 1, "plate": 1, "date": 1, "order_id": 1})
+    if not rec:
+        raise HTTPException(status_code=404, detail="Registro no encontrado")
+    if rec.get("order_id"):
+        linked_order = await db.orders.find_one({"id": rec["order_id"]}, {"_id": 0, "status": 1, "inspection_at": 1})
+        if linked_order and linked_order.get("status") == OrderStatus.INGRESADO.value and not linked_order.get("inspection_at"):
+            raise HTTPException(status_code=400, detail="Este vehículo ya ingresó: haz la Revisión 360° del servicio")
+    photos = []
+    for p in (data.photos or [])[:40]:
+        jpeg = await asyncio.to_thread(_compress_data_url_image, p, 1280, 70)
+        if jpeg:
+            photos.append("data:image/jpeg;base64," + base64.b64encode(jpeg).decode("ascii"))
+    has_video = bool(await db.inspection_videos.find_one({"order_id": f"reg:{record_id}"}, {"_id": 1}))
+    await db.vehicle_photo_records.update_one({"id": record_id}, {"$set": {"inspection": {
+        "photos": photos, "notes": (data.notes or "").strip()[:1000] or None, "has_video": has_video,
+        "at": datetime.now(timezone.utc).isoformat(), "by_name": current_user.get("name")}}})
+    order = await _order_for_plate(rec["plate"], rec.get("date"))
+    linked = False
+    if order:
+        await _link_records_to_order(order["id"], current_user)
+        linked = True
+    return {"ok": True, "linked": linked, "match": _order_match(await _order_for_plate(rec["plate"], rec.get("date")))}
 
 
 @api_router.get("/quality/vehicle-photos")

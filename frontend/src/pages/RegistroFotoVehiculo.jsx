@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { vehiclePhotoAPI } from '../lib/api';
 import { readPlateFromPhoto } from '../lib/plateOcr';
 import { Card, CardContent } from '../components/ui/card';
@@ -6,7 +7,7 @@ import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
 import { Label } from '../components/ui/label';
 import { toast } from 'sonner';
-import { Camera, Loader2, ScanLine, Link2, AlertTriangle, CheckCircle2, RotateCcw, Save } from 'lucide-react';
+import { Camera, Loader2, ScanLine, Link2, AlertTriangle, CheckCircle2, RotateCcw, Save, ArrowRight } from 'lucide-react';
 
 const STATUS_LABELS = {
     agendado: 'Agendado', ingresado: 'Ingresado', en_revision: 'Revisión 360° lista', en_corte: 'En corte',
@@ -37,7 +38,7 @@ const resizePhoto = (file) => new Promise((resolve, reject) => {
 
 const MatchBox = ({ match, plate }) => match ? (
     <div className="rounded-lg border border-emerald-500/40 bg-emerald-500/10 p-3 text-sm space-y-1" data-testid="plate-match">
-        <p className="font-semibold text-emerald-400 flex items-center gap-1.5"><Link2 className="w-4 h-4" /> Vehículo en el sistema: las fotos se vinculan a su 360°</p>
+        <p className="font-semibold text-emerald-400 flex items-center gap-1.5"><Link2 className="w-4 h-4" /> Servicio de hoy: las fotos se vinculan a su 360°</p>
         <p><span className="font-mono font-bold">{match.plate}</span> · {[match.brand, match.model].filter(Boolean).join(' ')}</p>
         <p className="text-muted-foreground">{match.client_name} · {STATUS_LABELS[match.status] || match.status} · {match.date}</p>
         <p className="text-muted-foreground">{match.photos_360} foto(s) en su Revisión 360°</p>
@@ -45,7 +46,7 @@ const MatchBox = ({ match, plate }) => match ? (
 ) : plate ? (
     <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-sm text-amber-400 flex gap-2" data-testid="plate-no-match">
         <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
-        No hay ningún vehículo con la placa {plate} en el sistema. La foto queda registrada con la placa.
+        No hay un servicio de hoy con la placa {plate}. La foto queda registrada con la placa y se vincula sola si hoy se agenda o ingresa ese vehículo.
     </div>
 ) : null;
 
@@ -60,6 +61,8 @@ export const RegistroFotoVehiculo = () => {
     const [notes, setNotes] = useState('');
     const [saving, setSaving] = useState(false);
     const [records, setRecords] = useState([]);
+    const [saved, setSaved] = useState(null); // último registro guardado: { id, plate, linked, match }
+    const navigate = useNavigate();
 
     const loadRecords = useCallback(async () => {
         try {
@@ -138,8 +141,9 @@ export const RegistroFotoVehiculo = () => {
         try {
             const res = await vehiclePhotoAPI.registerPhoto(photo, p, notes.trim() || null);
             toast.success(res.data.linked
-                ? `Foto registrada y vinculada a la Revisión 360° de ${p}`
+                ? `Foto registrada y vinculada al servicio de hoy de ${p}`
                 : `Foto registrada con la placa ${p}`);
+            setSaved(res.data);
             reset();
             loadRecords();
         } catch (error) {
@@ -150,6 +154,14 @@ export const RegistroFotoVehiculo = () => {
         }
     };
 
+    // Seguir con la Revisión 360° del mismo vehículo
+    const continue360 = () => {
+        if (!saved) return;
+        const m = saved.match;
+        if (m && m.status === 'ingresado' && !m.has_360) navigate(`/inspections?order=${m.order_id}`);
+        else navigate(`/inspections?registro=${saved.id}`);
+    };
+
     return (
         <div className="space-y-6" data-testid="registro-foto-page">
             <div>
@@ -158,6 +170,31 @@ export const RegistroFotoVehiculo = () => {
             </div>
 
             <input ref={fileRef} type="file" accept="image/*" capture="environment" className="hidden" onChange={onFile} data-testid="vehicle-photo-input" />
+
+            {saved && !photo && (
+                <Card className="border-primary/40" data-testid="saved-card">
+                    <CardContent className="p-4 flex flex-col sm:flex-row sm:items-center gap-3 justify-between">
+                        <div className="text-sm">
+                            <p className="font-semibold flex items-center gap-1.5"><CheckCircle2 className="w-4 h-4 text-emerald-400" /> Foto registrada · <span className="font-mono">{saved.plate}</span></p>
+                            <p className="text-muted-foreground">
+                                {saved.linked && saved.match
+                                    ? `Vinculada al servicio de hoy (${STATUS_LABELS[saved.match.status] || saved.match.status}).`
+                                    : 'Sin servicio de hoy por ahora: se vincula sola si hoy se agenda o ingresa.'}
+                            </p>
+                        </div>
+                        <div className="flex gap-2">
+                            {saved.match?.has_360 ? (
+                                <span className="text-sm text-muted-foreground self-center">Este servicio ya tiene Revisión 360°.</span>
+                            ) : (
+                                <Button onClick={continue360} data-testid="continue-360-btn">
+                                    <ScanLine className="w-4 h-4 mr-1.5" /> Seguir con la Revisión 360° <ArrowRight className="w-4 h-4 ml-1" />
+                                </Button>
+                            )}
+                            <Button variant="ghost" onClick={() => setSaved(null)}>Cerrar</Button>
+                        </div>
+                    </CardContent>
+                </Card>
+            )}
 
             {!photo ? (
                 <Card>
