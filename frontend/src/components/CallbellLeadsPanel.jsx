@@ -5,13 +5,41 @@ import { Button } from './ui/button';
 import { formatDateTime, formatCurrency, ORDER_STATUS_LABELS } from '../lib/utils';
 import { useAuth } from '../context/AuthContext';
 import { toast } from 'sonner';
-import { Bot, RefreshCw, CalendarPlus, X, ExternalLink, AlertTriangle, Loader2, CheckCircle2, Headset } from 'lucide-react';
+import { Bot, RefreshCw, CalendarPlus, X, ExternalLink, AlertTriangle, Loader2, CheckCircle2, Headset, Copy } from 'lucide-react';
 
 const PAY_LABELS = {
     efectivo: 'Efectivo', breb: 'Bre-B', nequi: 'Nequi', daviplata: 'Daviplata', davivienda: 'Davivienda', bancolombia: 'Bancolombia',
     tarjeta_debito: 'Tarjeta débito', tarjeta_credito: 'Tarjeta crédito', transferencia: 'Transferencia', tarjeta: 'Tarjeta',
 };
 export const payLabel = (code) => PAY_LABELS[code] || code;
+
+/** Texto con los datos del cliente, en el mismo formato del formulario del chat: se pega en Nueva Cita → "Pegar datos del cliente". */
+export const leadClientText = (l) => {
+    const f = l.fields || {};
+    const rows = [
+        ['Nombre completo', f.nombre || l.name],
+        ['Vehículo', [f.marca, f.modelo].filter(Boolean).join(' ')],
+        ['Placa', f.placa],
+        ['Celular', (f.telefono || l.phone || '').replace(/[^\d]/g, '').replace(/^57(?=\d{10}$)/, '')],
+        ['Correo electrónico', f.email],
+        ['Cédula', f.cedula],
+        ['Servicio o calidad elegida', f.servicio_nombre || f.servicio],
+        ['Valor pactado', f.valor ? formatCurrency(f.valor) : ''],
+        ['Método de pago', f.pago ? payLabel(f.pago) : ''],
+    ];
+    return rows.filter(([, v]) => v).map(([k, v]) => `${k}: ${v}`).join('\n');
+};
+
+export const copyText = async (text) => {
+    try {
+        await navigator.clipboard.writeText(text);
+    } catch {
+        // Navegadores sin permiso de portapapeles: se copia con un campo temporal
+        const ta = document.createElement('textarea');
+        ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
+        document.body.appendChild(ta); ta.select(); document.execCommand('copy'); ta.remove();
+    }
+};
 
 /**
  * Agendamiento: leads de Callbell por ingresar (contactos del equipo con la etiqueta de agendado), con los datos
@@ -144,6 +172,10 @@ export const CallbellLeadsPanel = ({ onSchedule, refreshKey, onSynced }) => {
                                     <a href={l.conversation_href} target="_blank" rel="noreferrer" title="Abrir chat en Callbell"><ExternalLink className="w-4 h-4" /></a>
                                 </Button>
                             )}
+                            <Button size="sm" variant="outline" title="Copiar datos del cliente" data-testid={`callbell-copy-${l.uuid}`}
+                                onClick={async () => { await copyText(leadClientText(l)); toast.success('Datos del cliente copiados', { description: 'Pégalos en Nueva Cita → "Pegar datos del cliente".' }); }}>
+                                <Copy className="w-4 h-4 sm:mr-1" /><span className="hidden sm:inline">Copiar datos del cliente</span>
+                            </Button>
                             <Button size="sm" variant="ghost" onClick={() => discard(l)} title="Descartar"><X className="w-4 h-4" /></Button>
                             <Button size="sm" onClick={() => onSchedule?.(l)} data-testid={`callbell-schedule-${l.uuid}`}>
                                 <CalendarPlus className="w-4 h-4 mr-1" /> Agendar

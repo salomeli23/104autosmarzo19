@@ -220,6 +220,7 @@ export const callbellAPI = {
     sync: (full = false) => api.post('/integrations/callbell/sync', null, { params: full ? { full: true } : {} }),
     leads: (status = 'pendiente') => api.get('/integrations/callbell/leads', { params: { status } }),
     discard: (uuid) => api.post(`/integrations/callbell/leads/${uuid}/discard`),
+    parseText: (text) => api.post('/integrations/callbell/parse-text', { text }),
     me: () => api.get('/integrations/callbell/me'),
     advisors: () => api.get('/integrations/callbell/advisors'),
     saveAdvisors: (emails) => api.put('/integrations/callbell/advisors', { emails }),

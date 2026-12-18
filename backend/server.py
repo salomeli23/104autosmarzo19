@@ -4513,6 +4513,30 @@ async def callbell_me(current_user: dict = Depends(require_roles([UserRole.ADMIN
             "since": (CALLBELL_LEADS_SINCE - timedelta(hours=5)).strftime("%Y-%m-%d")}
 
 
+class PastedClientText(BaseModel):
+    text: str
+
+
+@api_router.post("/integrations/callbell/parse-text")
+async def callbell_parse_text(data: PastedClientText, current_user: dict = Depends(require_roles([UserRole.ADMIN, UserRole.ASESOR, UserRole.COORDINADOR]))):
+    """Lee los datos del cliente pegados en Nueva Cita (el formulario del chat o los datos copiados de un lead):
+    nombre, celular, correo, cédula, placa, vehículo, servicio, valor y método de pago."""
+    text = (data.text or "").strip()[:5000]
+    if not text:
+        raise HTTPException(status_code=400, detail="Pega los datos del cliente")
+    f = callbell.parse_chat([(text, True)], SERVICES_CATALOG)
+    if not f.get("formulario"):
+        # Datos sueltos (uno por línea, con o sin etiqueta)
+        f = callbell.parse_customer_data([text], SERVICES_CATALOG)
+    if callbell.looks_like_phrase(f.get("nombre")):
+        f.pop("nombre", None)
+    f.pop("formulario", None)
+    f.pop("respuesta_a_plantilla", None)
+    if not any(f.get(k) for k in ("nombre", "telefono", "email", "placa", "servicio", "marca")):
+        raise HTTPException(status_code=422, detail="No se encontraron datos del cliente en el texto")
+    return f
+
+
 @api_router.post("/integrations/callbell/leads/{lead_uuid}/discard")
 async def callbell_discard_lead(lead_uuid: str, current_user: dict = Depends(require_roles([UserRole.ADMIN, UserRole.ASESOR, UserRole.COORDINADOR]))):
     q: Dict[str, Any] = {"uuid": lead_uuid, "status": "pendiente"}

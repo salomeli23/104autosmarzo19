@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { ordersAPI, servicesAPI, slotsAPI, notificationsAPI, paymentsAPI, discountCodesAPI } from '../lib/api';
+import { ordersAPI, servicesAPI, slotsAPI, notificationsAPI, paymentsAPI, discountCodesAPI, callbellAPI } from '../lib/api';
 import { Card, CardContent, CardHeader, CardTitle } from '../components/ui/card';
 import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
@@ -25,7 +25,7 @@ import { PostventaServicesTable, newPostventaRow } from '../components/Postventa
 import { AppointmentConfirmDialog } from '../components/AppointmentConfirmDialog';
 import { CAR_BRANDS, CAR_MODELS, formatCurrency, isHoliday, COLOMBIA_HOLIDAYS } from '../lib/utils';
 import { toast } from 'sonner';
-import { Plus, Calendar as CalendarIcon, Clock, User, Car, DollarSign, QrCode, CheckCircle, ArrowRight, AlertCircle, Users, Package, Trash2, PlusCircle, MessageCircle, Mail, Send, UserCog, CalendarClock, Lock, Loader2 } from 'lucide-react';
+import { Plus, Calendar as CalendarIcon, Clock, User, Car, DollarSign, QrCode, CheckCircle, ArrowRight, AlertCircle, Users, Package, Trash2, PlusCircle, MessageCircle, Mail, Send, UserCog, CalendarClock, Lock, Loader2, ClipboardPaste } from 'lucide-react';
 import { format } from 'date-fns';
 import { es } from 'date-fns/locale';
 import { PostventaBadge } from '../components/PostventaBadge';
@@ -101,6 +101,47 @@ export const Appointments = () => {
         original_order_id: '',
         sin_placa: false,
     });
+    // Pegar datos del cliente (formulario del chat o "Copiar datos del cliente" de un lead)
+    const [pasteText, setPasteText] = useState('');
+    const [pasting, setPasting] = useState(false);
+    const fillFromPaste = async (raw) => {
+        const text = (raw ?? pasteText).trim();
+        if (!text) { toast.error('Pega primero los datos del cliente'); return; }
+        setPasting(true);
+        try {
+            const { data: f } = await callbellAPI.parseText(text);
+            const phone = (f.telefono || '').replace(/[^\d]/g, '').replace(/^57(?=\d{10}$)/, '');
+            const plate = (f.placa || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+            const extra = [f.servicio && `Servicio: ${f.servicio_nombre || f.servicio}`, f.valor && `Valor acordado: ${formatCurrency(f.valor)}`,
+                f.pago && `Pago: ${payLabel(f.pago)}`, (f.fecha || f.hora) && `Pidió: ${[f.fecha, f.hora].filter(Boolean).join(' ')}`].filter(Boolean).join(' · ');
+            setFormData(prev => ({
+                ...prev,
+                client_name: f.nombre || prev.client_name,
+                client_phone: phone || prev.client_phone,
+                client_email: f.email || prev.client_email,
+                client_cedula: f.cedula || prev.client_cedula,
+                plate: plate || prev.plate,
+                ...(plate ? { sin_placa: false } : {}),
+                brand: f.marca || prev.brand,
+                model: f.modelo || prev.model,
+                // Otro cliente: las observaciones del anterior se reemplazan; el mismo cliente: se agregan
+                notes: !extra || prev.notes.includes(extra) ? prev.notes
+                    : (f.nombre && prev.client_name && f.nombre !== prev.client_name) ? extra
+                    : [prev.notes, extra].filter(Boolean).join(' · '),
+            }));
+            if (f.servicio_id && !selectedServices.some(x => x.serviceId === f.servicio_id)) {
+                setSelectedServices(prev => [...prev, { serviceId: f.servicio_id, serviceName: f.servicio_nombre || f.servicio, category: f.servicio_categoria || '',
+                    price: Number(f.valor) || 0, parts: serviceRequiresParts(f.servicio_id) ? [] : undefined }]);
+            }
+            const got = [f.nombre && 'nombre', phone && 'celular', f.email && 'correo', plate && 'placa', f.marca && 'vehículo', f.servicio && (f.servicio_id ? 'servicio' : 'servicio (en observaciones)')].filter(Boolean);
+            toast.success('Datos del cliente cargados', { description: `Se llenó: ${got.join(', ')}. Revisa y completa lo que falte.` });
+            setPasteText('');
+        } catch (e) {
+            toast.error(e.response?.data?.detail || 'No se pudieron leer los datos');
+        } finally {
+            setPasting(false);
+        }
+    };
     // Confirmación final con reloj de 60 s
     const [confirmOpen, setConfirmOpen] = useState(false);
     const [submitting, setSubmitting] = useState(false);
@@ -1181,6 +1222,33 @@ export const Appointments = () => {
                             <DialogDescription>Complete los datos del cliente, vehículo y servicios</DialogDescription>
                         </DialogHeader>
                         <form onSubmit={handleSubmit} className="space-y-6">
+                            {/* Pegar datos del cliente */}
+                            <div className="space-y-2 p-3 rounded-lg border border-emerald-500/30 bg-emerald-500/5" data-testid="paste-client-box">
+                                <Label className="flex items-center gap-2 text-emerald-400">
+                                    <ClipboardPaste className="w-4 h-4" />
+                                    Pegar datos del cliente
+                                </Label>
+                                <p className="text-xs text-muted-foreground">
+                                    Pega aquí el formulario del chat o lo copiado con "Copiar datos del cliente": se llenan solos el nombre, celular, correo, placa, vehículo y servicio.
+                                </p>
+                                <Textarea
+                                    value={pasteText}
+                                    onChange={(e) => setPasteText(e.target.value)}
+                                    onPaste={(e) => {
+                                        const t = e.clipboardData?.getData('text');
+                                        if (t && t.trim()) { e.preventDefault(); setPasteText(t); fillFromPaste(t); }
+                                    }}
+                                    placeholder={'Nombre completo: …\nPlaca: …\nCelular: …'}
+                                    rows={3}
+                                    data-testid="paste-client-input"
+                                />
+                                <div className="flex justify-end">
+                                    <Button type="button" size="sm" variant="secondary" onClick={() => fillFromPaste()} disabled={pasting || !pasteText.trim()} data-testid="paste-client-btn">
+                                        {pasting ? <Loader2 className="w-4 h-4 mr-1 animate-spin" /> : <ClipboardPaste className="w-4 h-4 mr-1" />}
+                                        Llenar datos
+                                    </Button>
+                                </div>
+                            </div>
                             {/* Tipo de Cita */}
                             <div className="space-y-2 p-3 rounded-lg border border-cyan-500/30 bg-cyan-500/5">
                                 <Label className="flex items-center gap-2 text-cyan-400">
