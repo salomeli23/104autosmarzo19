@@ -4333,6 +4333,11 @@ async def _callbell_sync(full: bool = False) -> dict:
               "sin_etiqueta": counts.get("sin_etiqueta", 0), "otro_equipo": counts.get("otro_equipo", 0),
               "leads": counts.get("pendiente", 0) + nuevos, "pendientes": counts.get("pendiente", 0) + nuevos,
               "ya_importados": counts.get("ya_importado", 0), "errores": counts.get("error", 0)}
+    try:
+        # Leads que llegaron antes de que el asesor tuviera su cuenta vinculada: pasan a su cuenta
+        result["reasignados"] = await _callbell_relink_leads()
+    except Exception as e:
+        logging.getLogger(__name__).warning(f"[callbell] no se pudieron reasignar leads: {e}")
     await db.settings.update_one({"key": CALLBELL_CONFIG_KEY}, {"$set": {
         "key": CALLBELL_CONFIG_KEY, "last_sync_at": datetime.now(timezone.utc).isoformat(), "last_sync_result": result,
         "last_sync_scope": scope, "last_sync_error": None}}, upsert=True)
@@ -4473,7 +4478,12 @@ async def callbell_leads(status: str = "pendiente", current_user: dict = Depends
         # Agendados: solo los de citas desde la fecha de inicio
         query["order_date"] = {"$gte": (CALLBELL_LEADS_SINCE - timedelta(hours=5)).strftime("%Y-%m-%d")}
     if current_user.get("role") == UserRole.ASESOR.value:
-        query["advisor_id"] = current_user["id"]
+        mine: List[dict] = [{"advisor_id": current_user["id"]}]
+        for e in {str(current_user.get(k) or "").strip().lower() for k in ("callbell_email", "email")} - {""}:
+            # Asignado en Callbell a su correo y sin otra cuenta de la app como dueña
+            mine.append({"assigned_user": {"$regex": f"^{re.escape(e)}$", "$options": "i"},
+                         "advisor_id": {"$in": [None, "", current_user["id"]]}})
+        query["$or"] = mine
     leads = await db.callbell_leads.find(query, {"_id": 0}).sort("updated_at", -1).to_list(300)
     missing = {str(l.get("assigned_user") or "").lower() for l in leads if l.get("assigned_user") and not l.get("assigned_name")}
     if missing:
@@ -4521,11 +4531,14 @@ async def _callbell_relink_leads() -> int:
     Sirve cuando se crea o se vincula la cuenta del asesor después de que llegó el lead."""
     changed = 0
     for email in await db.callbell_leads.distinct("assigned_user", {"status": {"$in": ["pendiente", "agendado"]}}):
+        if not email:
+            continue
         adv = await _callbell_advisor(email)
         if not adv:
             continue
         res = await db.callbell_leads.update_many(
-            {"assigned_user": email, "status": {"$in": ["pendiente", "agendado"]}, "advisor_id": {"$ne": adv["id"]}},
+            {"assigned_user": {"$regex": f"^{re.escape(str(email).strip())}$", "$options": "i"},
+             "status": {"$in": ["pendiente", "agendado"]}, "advisor_id": {"$ne": adv["id"]}},
             {"$set": {"advisor_id": adv["id"], "advisor_name": adv["name"]}})
         changed += res.modified_count
     return changed

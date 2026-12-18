@@ -239,6 +239,20 @@ def parse_form(text: str) -> Dict[str, str]:
     return found
 
 
+def _form_loose_lines(text: str) -> List[str]:
+    """Líneas del formulario sin etiqueta (antes de "Formas de pago"), que no son una placa, un teléfono ni un correo."""
+    out = []
+    for ln in (text or "").splitlines():
+        line = ln.strip().strip("*_ ")
+        if _FORM_END.match(line):
+            break
+        if not line or _FORM_LINE.match(line) or _EMAIL.search(line) or re.fullmatch(r"[\d\s+()-]{7,}", line) or _PLATE.fullmatch(line):
+            continue
+        if re.search(r"[a-záéíóúñ]{4,}", line, re.I) and len(line) <= 80:
+            out.append(line)
+    return out
+
+
 def _form_labels(text: str) -> int:
     return sum(1 for ln in (text or "").splitlines() if _FORM_LINE.match(ln.strip()))
 
@@ -280,6 +294,14 @@ def parse_chat(messages: List[Tuple[str, bool]], catalog: Optional[Dict[str, Any
         for key in ("fecha", "hora"):
             if form.get(key):
                 out[key] = form[key]
+        if not out.get("servicio"):
+            # "Servicio" quedó vacío pero el cliente lo escribió en una línea suelta del formulario (p. ej. "nanoceramica")
+            extra = _form_loose_lines(form_text)
+            if extra:
+                found = parse_customer_data([f"Servicio: {extra[0]}"], catalog)
+                out["servicio"] = found.get("servicio") or extra[0]
+                if found.get("servicio_nombre"):
+                    out.setdefault("servicio_nombre", found["servicio_nombre"])
     loose = parse_customer_data([t for t, mine in messages if mine and t != form_text], catalog, loose_name=False)
     for k, v in loose.items():
         out.setdefault(k, v)
